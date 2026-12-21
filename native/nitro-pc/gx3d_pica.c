@@ -91,7 +91,7 @@ static C3D_Tex *tex_get(const unsigned int *src, int w, int h) {
         }
         u32 *dst = e->tex.data;
         for (int y = 0; y < h; y++) {
-            const unsigned int *row = src + y * w;
+            const unsigned int *row = src + (h - 1 - y) * w; /* the GPU's t = 0 is the bottom row: DS row 0 goes last */
             u32 *tiles = dst + (y >> 3) * (w >> 3) * 64;
             const u8 *m = morton + (y & 7) * 8;
             for (int x = 0; x < w; x++) tiles[(x >> 3) * 64 + m[x & 7]] = __builtin_bswap32(row[x]);
