@@ -12,7 +12,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   title screen on a New 3DS. On the 3DS the 3D is drawn by the GPU (PICA200 through citro3d, `gx3d_pica.c`; `--gpu 0`
   draws it in software, `--gpu-check N` compares both). On every platform the 2D lines are drawn in bands over the
   helper threads, with the backgrounds of a pixel sorted once per line and the text backgrounds read a tile at a time:
-  the pixels are the same as before (compared on random screens). `--profile N` logs the time of each drawing stage.
+  the pixels are the same as before (compared on random screens). The helper threads take the lines and the rows of
+  the composition by pieces of 8, so a slower core does less of them. The VBlank snapshot copies only the VRAM pages
+  that a bank occupies (the others are zeros). `--profile N` logs the time of each drawing stage and the game's frame
+  rate.
 - CI du SDK des mods : le modèle se compile de nouveau sous Windows. Le runner Windows de GitHub n'a plus
   `unzip` ; l'archive du SDK s'ouvre avec Python. Rien ne change pour les créateurs de mods.
 

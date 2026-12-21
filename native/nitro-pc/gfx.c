@@ -120,15 +120,40 @@ static Snapshot snap;
 static volatile int worker_busy;
 static OsEvent worker_event;
 
+/* The 16 KB pages of a DS VRAM area that a bank occupies now. The others hold zeros in DS memory (vram_cnt_changed
+ * zeroes a bank's place when it leaves), so the snapshot copies only these: about half of the 1 MB on the 3DS, where
+ * the copy costs some 9 ms of the game thread at each drawn frame. */
+static u32 area_pages(u32 base, u32 size) {
+    u32 m = 0;
+    for (int b = 0; b < 9; b++) {
+        u32 a = bank_cpu[b];
+        if (!a || a < base || a >= base + size) continue;
+        for (u32 o = 0; o < bank_size[b] && a - base + o < size; o += KB(16)) m |= 1u << ((a - base + o) / KB(16));
+    }
+    return m;
+}
+
+/* copies the occupied pages; a page that was copied before and is free now becomes zeros again, as in DS memory */
+static void copy_area(u8 *dst, u32 base, u32 size, u32 *had) {
+    u32 now = area_pages(base, size);
+    for (u32 p = 0; p < size / KB(16); p++) {
+        if ((now >> p) & 1) nds_copy(dst + p * KB(16), DS(base + p * KB(16)), KB(16));
+        else if ((*had >> p) & 1) nds_zero(dst + p * KB(16), KB(16));
+    }
+    *had = now;
+}
+
+static u32 had_bg_a, had_bg_b, had_obj_a, had_obj_b;
+
 static void snapshot_take(void) {
     Snapshot *s = &snap;
     nds_copy(s->io, DS(IO), 0x2000);
     nds_copy(s->pal, DS(0x05000000u), 0x800);
     nds_copy(s->oam, DS(0x07000000u), 0x800);
-    nds_copy(s->bg_a, DS(0x06000000u), KB(512));
-    nds_copy(s->bg_b, DS(0x06200000u), KB(128));
-    nds_copy(s->obj_a, DS(0x06400000u), KB(256));
-    nds_copy(s->obj_b, DS(0x06600000u), KB(128));
+    copy_area(s->bg_a, 0x06000000u, KB(512), &had_bg_a);
+    copy_area(s->bg_b, 0x06200000u, KB(128), &had_bg_b);
+    copy_area(s->obj_a, 0x06400000u, KB(256), &had_obj_a);
+    copy_area(s->obj_b, 0x06600000u, KB(128), &had_obj_b);
     for (int i = 0; i < 4; i++) {
         s->has_bgext_a[i] = bgext_a[i] != 0;
         if (bgext_a[i]) nds_copy(s->bgext_a[i], bgext_a[i], KB(8));
@@ -442,7 +467,8 @@ static int capture_shown(const Eng *e) {
     return cap >> 24 & 1 ? 1 : 2;
 }
 
-typedef struct { Eng e; u32 *screen; } Band;
+typedef struct { Eng e; u32 *screen; volatile long next; } Band;
+#define STRIP 8 /* lines per piece of work: the helper threads take pieces as they come (core 1 is slower on the 3DS) */
 static Line band_lines[8]; /* one per band: MAX_THREADS below */
 
 /* lines y0..y1-1 of an engine in the 2D modes */
@@ -530,10 +556,14 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
 }
 
 static void lines_band(void *arg, int band, int bands) {
-    const Band *b = arg;
+    Band *b = arg;
     Eng e = b->e;
     e.ln = &band_lines[band];
-    lines(&e, b->screen, 192 * band / bands, 192 * (band + 1) / bands);
+    for (;;) {
+        int y = (int)__sync_fetch_and_add(&b->next, 1) * STRIP;
+        if (y >= 192) return;
+        lines(&e, b->screen, y, y + STRIP < 192 ? y + STRIP : 192);
+    }
 }
 
 /* Les 256x192 pixels d'un moteur ; renvoie s'il montre la 3D */
@@ -560,7 +590,7 @@ static int render_engine(const Eng *base, u32 *screen) {
         for (int i = 0; i < 256 * 192; i++) screen[i] = PIXEL(src[i] & 0x7FFF, K_SOLID, 0);
     } else {
         with3d = e.main && (e.dispcnt & 8) && (e.dispcnt & 0x100);
-        Band b = {e, screen};
+        Band b = {e, screen, 0};
         gfx_parallel(lines_band, &b);
     }
     return with3d;
@@ -646,6 +676,7 @@ typedef struct {
     const u32 *color3d;
     u32 *out;
     u32 bright_mode, bright;
+    volatile long next; /* next piece of STRIP rows */
 } Compose;
 
 static inline u32 rgb15(u32 c) { return to8[c & 31] | ((u32)to8[(c >> 5) & 31] << 8) | ((u32)to8[(c >> 10) & 31] << 16); }
@@ -657,9 +688,7 @@ static inline u32 mix_rgb(u32 a, u32 b, u32 t) { /* t sur 256 : a*t + b*(256-t) 
     return rb | g;
 }
 
-static void compose_band(void *arg, int band, int bands) {
-    const Compose *c = arg;
-    int y0 = c->h * band / bands, y1 = c->h * (band + 1) / bands;
+static void compose_rows(const Compose *c, int y0, int y1) {
     int span = 256 * c->f;
     for (int y = y0; y < y1; y++) {
         int row = y * c->f / c->k;
@@ -688,6 +717,15 @@ static void compose_band(void *arg, int band, int bands) {
             }
             out[x] = rgb | 0xFF000000u;
         }
+    }
+}
+
+static void compose_band(void *arg, int band, int bands) {
+    Compose *c = arg;
+    for (;;) {
+        int y = (int)__sync_fetch_and_add(&c->next, 1) * STRIP;
+        if (y >= c->h) return;
+        compose_rows(c, y, y + STRIP < c->h ? y + STRIP : c->h);
     }
 }
 
@@ -732,7 +770,7 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
     u32 mb = *(const u16 *)(e->io + 0x6C);
     u32 bright = mb & 31;
     if (bright > 16) bright = 16;
-    Compose c = {fine, f, k, w, h, margin, with3d, color3d, out, mb >> 14, bright};
+    Compose c = {fine, f, k, w, h, margin, with3d, color3d, out, mb >> 14, bright, 0};
     gfx_parallel(compose_band, &c);
     if (nds_capture_3d && e->main) {
         u32 dispcnt = *(const u32 *)e->io;
@@ -795,6 +833,13 @@ static void render_once(void) {
             nds_log("profile: 3D %d us, engine A %d us, engine B %d us, flip %d us, 2D lines A %d us B %d us (%u frames)", (int)(prof_t[0] / us / prof_n),
                     (int)(prof_t[1] / us / prof_n), (int)(prof_t[2] / us / prof_n), (int)(prof_t[3] / us / prof_n),
                     (int)(prof_t[4] / us / prof_n), (int)(prof_t[5] / us / prof_n), prof_n);
+            /* the game's own pace: its frames (VBlanks) per second since the last line */
+            static s64 last_t;
+            static u32 last_frame;
+            s64 now = os_time_now();
+            if (last_t) nds_log("profile: game %d frames per second", (int)((s64)(snap.frame - last_frame) * os_time_freq() / (now - last_t)));
+            last_t = now;
+            last_frame = snap.frame;
             for (int i = 0; i < 6; i++) prof_t[i] = 0;
             prof_n = 0;
         }
