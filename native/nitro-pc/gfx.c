@@ -196,27 +196,37 @@ static void bg_text(const Eng *e, int n, int y, u32 cnt) {
         if (n < 2 && (cnt >> 13) & 1) slot = n + 2;
         ext = e->bgext[slot];
     }
-    for (int x = 0; x < 256; x++) {
+    u32 ty = yy >> 3, ymap = sb;
+    if (ty >= 32) { ymap += (w == 512) ? KB(4) : KB(2); ty -= 32; }
+    /* a tile at a time: one map entry, one row of 8 pixels (contiguous in VRAM, as the mask keeps 8-byte rows whole) */
+    for (int x = 0; x < 256;) {
         u32 xx = (x + hof) & (w - 1);
-        u32 map = sb;
-        u32 tx = xx >> 3, ty = yy >> 3;
+        u32 map = ymap, tx = xx >> 3;
         if (tx >= 32) { map += KB(2); tx -= 32; }
-        if (ty >= 32) { map += (w == 512) ? KB(4) : KB(2); ty -= 32; }
         u16 ent = bg16(e, map + (ty * 32 + tx) * 2);
         u32 tile = ent & 0x3FF;
-        u32 px = xx & 7, py = yy & 7;
-        if (ent & 0x400) px = 7 - px;
+        u32 py = yy & 7;
         if (ent & 0x800) py = 7 - py;
-        u32 c;
+        u32 hflip = ent & 0x400 ? 7 : 0;
+        int run = 8 - (int)(xx & 7);
+        if (run > 256 - x) run = 256 - x;
+        u32 px = xx & 7;
         if (c256) {
-            c = bg8(e, cb + tile * 64 + py * 8 + px);
-            if (!c) { out[x] = NOPIX; continue; }
-            out[x] = ext ? *(const u16 *)(ext + ((ent >> 12) * 256 + c) * 2) & 0x7FFF : pal16(e->pal_bg, c);
+            const u8 *row = e->vram_bg + ((cb + tile * 64 + py * 8) & e->bg_mask);
+            const u16 *pal = ext ? (const u16 *)(ext + (ent >> 12) * 512) : (const u16 *)e->pal_bg;
+            for (int k = 0; k < run; k++, x++, px++) {
+                u32 c = row[px ^ hflip];
+                out[x] = c ? pal[c] & 0x7FFF : NOPIX;
+            }
         } else {
-            u8 b = bg8(e, cb + tile * 32 + py * 4 + px / 2);
-            c = (px & 1) ? b >> 4 : b & 15;
-            if (!c) { out[x] = NOPIX; continue; }
-            out[x] = pal16(e->pal_bg, (ent >> 12) * 16 + c);
+            const u8 *row = e->vram_bg + ((cb + tile * 32 + py * 4) & e->bg_mask);
+            const u16 *pal = (const u16 *)e->pal_bg + (ent >> 12) * 16;
+            for (int k = 0; k < run; k++, x++, px++) {
+                u32 q = px ^ hflip;
+                u8 b = row[q >> 1];
+                u32 c = (q & 1) ? b >> 4 : b & 15;
+                out[x] = c ? pal[c] & 0x7FFF : NOPIX;
+            }
         }
     }
 }
@@ -469,24 +479,33 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
         }
         render_objs(e, y);
         compute_windows(e, y);
+        /* the shown backgrounds, by priority then number: the order in which a pixel looks for its two top layers */
+        int order[4], nl = 0;
+        for (u32 p = 0; p < 4; p++)
+            for (int n = 0; n < 4; n++)
+                if (on[n] && prio[n] == p) order[nl++] = n;
         u32 *out = screen + y * 256;
         for (int x = 0; x < 256; x++) {
-            /* les deux couches du dessus, pour le melange */
+            /* les deux couches du dessus, pour le melange ; un objet passe devant les fonds de meme priorite */
             u16 c1 = backdrop, c2 = backdrop;
             int l1 = 5, l2 = 5;
             u32 mask = L->mask[x];
             int found = 0;
-            for (u32 p = 0; p < 4 && found < 2; p++) {
-                if (L->obj[x] != NOPIX && L->prio[x] == p && (mask & 16)) {
+            u32 op = L->obj[x] != NOPIX && (mask & 16) ? L->prio[x] : 4; /* 4: no object, or already taken */
+            for (int j = 0; j < nl; j++) {
+                int n = order[j];
+                if (op <= prio[n]) {
                     if (found == 0) { c1 = L->obj[x]; l1 = 4; } else { c2 = L->obj[x]; l2 = 4; }
-                    found++;
-                    if (found == 2) break;
+                    op = 4;
+                    if (++found == 2) break;
                 }
-                for (int n = 0; n < 4 && found < 2; n++) {
-                    if (!on[n] || prio[n] != p || !(mask & (1u << n)) || L->bg[n][x] == NOPIX) continue;
-                    if (found == 0) { c1 = L->bg[n][x]; l1 = n; } else { c2 = L->bg[n][x]; l2 = n; }
-                    found++;
-                }
+                u16 c = L->bg[n][x];
+                if (!(mask & (1u << n)) || c == NOPIX) continue;
+                if (found == 0) { c1 = c; l1 = n; } else { c2 = c; l2 = n; }
+                if (++found == 2) break;
+            }
+            if (found < 2 && op < 4) {
+                if (found == 0) { c1 = L->obj[x]; l1 = 4; } else { c2 = L->obj[x]; l2 = 4; }
             }
             if (c1 == PIX3D) {
                 /* la 3D devant : sa transparence laisse voir la couche suivante */
@@ -518,6 +537,8 @@ static void lines_band(void *arg, int band, int bands) {
 }
 
 /* Les 256x192 pixels d'un moteur ; renvoie s'il montre la 3D */
+void gx_wait(void); /* gx3d.c */
+
 static int render_engine(const Eng *base, u32 *screen) {
     Eng e = *base;
     e.dispcnt = *(const u32 *)e.io;
@@ -693,16 +714,20 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
     s64 pe = os_time_now();
     int with3d = render_engine(e, raw[index]);
     prof_t[4 + index] += os_time_now() - pe;
+    gx_wait();
     /* affinage : deux fois tant que c'est utile ; refait seulement si l'ecran a change */
     int f = k >= 3 ? 4 : k >= 2 ? 2 : 1;
     const u32 *fine = f == 4 ? fine_a[index] : f == 2 ? fine_b[index] : raw[index];
     int same = fine_seen[index] == f;
-    for (int i = 0; same && i < 256 * 192; i++) same = raw[index][i] == raw_seen[index][i];
-    if (!same) {
-        if (f >= 2) scale2x(raw[index], 256, 192, fine_b[index]);
-        if (f == 4) scale2x(fine_b[index], 512, 384, fine_a[index]);
-        nds_copy(raw_seen[index], raw[index], sizeof raw[index]);
-        fine_seen[index] = f;
+    if (f == 1) fine_seen[index] = 1; /* nothing to refine: no comparison either */
+    else {
+        for (int i = 0; same && i < 256 * 192; i++) same = raw[index][i] == raw_seen[index][i];
+        if (!same) {
+            scale2x(raw[index], 256, 192, fine_b[index]);
+            if (f == 4) scale2x(fine_b[index], 512, 384, fine_a[index]);
+            nds_copy(raw_seen[index], raw[index], sizeof raw[index]);
+            fine_seen[index] = f;
+        }
     }
     u32 mb = *(const u16 *)(e->io + 0x6C);
     u32 bright = mb & 31;

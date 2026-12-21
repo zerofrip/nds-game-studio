@@ -650,6 +650,10 @@ static void tex_cache_check(void) {
     }
     nds_zero(tex_table, sizeof tex_table);
     tex_used = 0;
+#ifdef __3DS__
+    extern void pica_tex_flush(void);
+    pica_tex_flush();
+#endif
 }
 
 /* Une texture en RGBA 8 bits ; 0 si elle ne tient plus dans le cache. Appele avant le dessin, par un seul fil. */
@@ -1025,6 +1029,144 @@ static int interp_midpoint(void) {
 }
 
 /* Dans le fil de rendu : l'image 3D a cette definition, refaite si la liste ou la definition a change. */
+#ifdef __3DS__
+/* ------------------------------------------------------------------ the 3DS GPU (gx3d_pica.c) */
+#include "pica.h"
+static int gpu_on = -1, gpu_check_pending, gpu_pending;
+static u32 gpu_check_every, gpu_frames, *gpu_buf;
+
+/* --gpu 0: software drawing; --gpu-check N: every N frames, both drawings and their difference in the log */
+static int gpu_render(const Raster *ra) {
+    if (gpu_on < 0) {
+        const char *v = 0;
+        gpu_on = !(nds_arg("--gpu", &v) && v && *v == '0');
+        if (nds_arg("--gpu-check", &v) && v) while (*v >= '0' && *v <= '9') gpu_check_every = gpu_check_every * 10 + *v++ - '0';
+        if (gpu_on && !pica_init()) {
+            gpu_on = 0;
+            nds_log("3D: the GPU cannot be used, software drawing");
+        }
+        if (gpu_on && gpu_check_every) gpu_buf = os_mem_alloc(0, MAX_W * MAX_H * 4);
+    }
+    if (!gpu_on || ra->w != 256 || ra->h != 192) return 0;
+    const ListState *st = cur_state;
+    static u32 warned;
+    if ((st->disp3d & 0x20) && !(warned & 1)) { warned |= 1; nds_log("3D: edge marking is not drawn by the GPU"); }
+    if ((st->flags & 2) && !(warned & 2)) { warned |= 2; nds_log("3D: w-buffer"); }
+    u32 c = st->clear;
+    PicaFrame f;
+    f.clear = ((c & 31) * 255 / 31) | (((c >> 5) & 31) * 255 / 31) << 8 | (((c >> 10) & 31) * 255 / 31) << 16 | (((c >> 16) & 31) * 255 / 31) << 24;
+    f.clear_depth = st->cdepth == 0x7FFF || (st->flags & 2) ? 1.0f : st->cdepth / 32767.0f;
+    f.wmode = (st->flags & 2) != 0;
+    f.blend = (st->disp3d >> 3) & 1;
+    f.alpha_ref = (st->disp3d >> 2) & 1 ? (int)(st->aref * 255 / 31) : 0;
+    f.vx = st->vx1;
+    f.vy = st->vy1;
+    f.vw = st->vx2 - st->vx1 + 1;
+    f.vh = st->vy2 - st->vy1 + 1;
+    pica_begin(&f);
+    int highlight = (st->disp3d >> 1) & 1;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < ra->n; i++) {
+            const Poly *p = &ra->polys[i];
+            if (p->translucent != pass) continue;
+            u32 attr = p->attr, mode = (attr >> 4) & 3, raw_alpha = (attr >> 16) & 31;
+            if (mode == 3 || !raw_alpha) continue; /* shadows (as the software path), wireframes */
+            u32 texp = p->tex, fmt = (texp >> 26) & 7;
+            PicaVtx v[10];
+            float a = (float)(raw_alpha * 255 / 31) / 255.0f;
+            for (int j = 0; j < p->n; j++) {
+                const Vtx *s = &p->v[j];
+                s32 cr = (s32)(s->r * 8.2258f), cg = (s32)(s->g * 8.2258f), cb = (s32)(s->b * 8.2258f);
+                cr = cr < 0 ? 0 : cr > 255 ? 255 : cr;
+                cg = cg < 0 ? 0 : cg > 255 ? 255 : cg;
+                cb = cb < 0 ? 0 : cb > 255 ? 255 : cb;
+                if (mode == 2) { /* toon or highlight, per vertex */
+                    u32 toon = toon8[cr >> 3];
+                    if (highlight) {
+                        s32 base = cr;
+                        cr = base + (s32)(toon & 255);
+                        cg = base + (s32)((toon >> 8) & 255);
+                        cb = base + (s32)((toon >> 16) & 255);
+                        cr = cr > 255 ? 255 : cr;
+                        cg = cg > 255 ? 255 : cg;
+                        cb = cb > 255 ? 255 : cb;
+                    } else {
+                        cr = toon & 255;
+                        cg = (toon >> 8) & 255;
+                        cb = (toon >> 16) & 255;
+                    }
+                }
+                v[j] = (PicaVtx){s->x, s->y, s->z, s->w, cr / 255.0f, cg / 255.0f, cb / 255.0f, a, s->s, s->t};
+            }
+            PicaPoly q;
+            q.v = v;
+            q.n = p->n;
+            q.texels = (st->disp3d & 1) && fmt ? tex_decoded(texp, p->pal) : 0;
+            q.tex_w = (u16)(8 << ((texp >> 20) & 7));
+            q.tex_h = (u16)(8 << ((texp >> 23) & 7));
+            q.wrap_s = (texp >> 16) & 1 ? ((texp >> 18) & 1 ? 2 : 1) : 0;
+            q.wrap_t = (texp >> 17) & 1 ? ((texp >> 19) & 1 ? 2 : 1) : 0;
+            q.decal = mode == 1;
+            q.alpha_tex = fmt == 1 || fmt == 6;
+            q.depth_write = !p->translucent || ((attr >> 11) & 1);
+            q.depth_equal = (attr >> 14) & 1;
+            pica_poly(&q);
+        }
+    }
+    pica_submit();
+    if (gpu_check_every && ++gpu_frames % gpu_check_every == 0) {
+        pica_finish(gpu_buf);
+        gpu_check_pending = 1;
+        return 0; /* the software drawing follows, then gpu_compare */
+    }
+    gpu_pending = 1; /* gx_wait reads the picture back: the 2D lines are drawn meanwhile */
+    return 1;
+}
+
+/* mean difference per channel between the GPU and the software picture, straight and upside down */
+static void gpu_compare(void) {
+    gpu_check_pending = 0;
+    u64 d[2] = {0, 0}, da = 0;
+    u32 far = 0;
+    for (int y = 0; y < 192; y++) {
+        for (int x = 0; x < 256; x++) {
+            u32 sw = color_buf[y * 256 + x];
+            for (int k = 0; k < 2; k++) {
+                u32 g = gpu_buf[(k ? 191 - y : y) * 256 + x];
+                u32 e = 0;
+                for (int ch = 0; ch < 24; ch += 8) {
+                    s32 t = (s32)((g >> ch) & 255) - (s32)((sw >> ch) & 255);
+                    e += t < 0 ? -t : t;
+                }
+                d[k] += e;
+                if (!k) {
+                    s32 t = (s32)(g >> 24) - (s32)(sw >> 24);
+                    da += t < 0 ? -t : t;
+                    if (e > 96) far++;
+                }
+            }
+        }
+    }
+    for (int i = 0, shown = 0; i < 256 * 192 && shown < 3; i += 4099) {
+        if (color_buf[i] == gpu_buf[i]) continue;
+        nds_log("gpu-check: pixel %d,%d software %08x gpu %08x", i % 256, i / 256, color_buf[i], gpu_buf[i]);
+        shown++;
+    }
+    nds_log("gpu-check: %u polygons, rgb difference %u/1000 (upside down %u/1000), alpha %u/1000, %u pixels far",
+            poly_count[list_shown], (u32)(d[0] * 1000 / (256 * 192 * 3)), (u32)(d[1] * 1000 / (256 * 192 * 3)), (u32)(da * 1000 / (256 * 192)), far);
+}
+#endif
+
+/* the 3D picture of gx_render is complete in its buffer (the GPU may still be drawing it until then) */
+void gx_wait(void) {
+#ifdef __3DS__
+    if (gpu_pending) {
+        gpu_pending = 0;
+        pica_finish(color_buf);
+    }
+#endif
+}
+
 const u32 *gx_render(int w, int h, int k, int margin) {
     static int last_w, last_h;
     if (!color_buf) {
@@ -1068,11 +1210,17 @@ const u32 *gx_render(int w, int h, int k, int margin) {
         edge8[i] = ((c & 31) * 255 / 31) | (((c >> 5) & 31) * 255 / 31) << 8 | (((c >> 10) & 31) * 255 / 31) << 16;
     }
     tex_cache_check();
+#ifdef __3DS__
+    if (gpu_render(&ra)) return color_buf;
+#endif
     prepare_polys(&ra);
     gfx_parallel(clear_band, &ra);
     next_strip = 0;
     gfx_parallel(raster_band, &ra);
     if (cur_state->disp3d & 0x20) gfx_parallel(edge_band, &ra);
+#ifdef __3DS__
+    if (gpu_check_pending) gpu_compare();
+#endif
     return color_buf;
 }
 

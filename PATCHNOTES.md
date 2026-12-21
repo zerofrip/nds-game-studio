@@ -9,7 +9,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 
 - Runtime, 3DS port (work in progress, `3ds` branch): the runtime builds for the Nintendo 3DS with devkitARM
   (`os_3ds.c`, a 32-bit ARM context switch, a smaller memory profile under `__3DS__`). Super Mario 64 DS reaches its
-  title screen on a New 3DS. Nothing changes on Windows or macOS.
+  title screen on a New 3DS. On the 3DS the 3D is drawn by the GPU (PICA200 through citro3d, `gx3d_pica.c`; `--gpu 0`
+  draws it in software, `--gpu-check N` compares both). On every platform the 2D lines are drawn in bands over the
+  helper threads, with the backgrounds of a pixel sorted once per line and the text backgrounds read a tile at a time:
+  the pixels are the same as before (compared on random screens). `--profile N` logs the time of each drawing stage.
 - CI du SDK des mods : le modèle se compile de nouveau sous Windows. Le runner Windows de GitHub n'a plus
   `unzip` ; l'archive du SDK s'ouvre avec Python. Rien ne change pour les créateurs de mods.
 

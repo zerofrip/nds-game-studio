@@ -1,0 +1,223 @@
+/* The 3D of gx3d.c drawn by the PICA200 (citro3d) of the 3DS: the polygons are already transformed and clipped by gx3d.c,
+ * the GPU fills them into a 256x192 target, which is read back for the 2D composition of gfx.c. Only on the 3DS. */
+#ifdef __3DS__
+#include <3ds.h>
+#include <citro3d.h>
+#include <string.h>
+#include "pica.h"
+
+extern u32 nds_pica_shader[];          /* gx3d_pica.v.pica, assembled by the build */
+extern const u32 nds_pica_shader_size; /* bytes */
+
+#define W 256
+#define H 192
+#define VBO_VERTS 24576
+#define TEXC 1024 /* GPU textures, a power of two */
+
+typedef struct { float x, y, z, w, r, g, b, a, s, t; } GVtx;
+typedef struct { const unsigned int *src; u16 w, h; C3D_Tex tex; } TexSlot;
+
+static int ready = -1;
+static C3D_RenderTarget *target;
+static DVLB_s *dvlb;
+static shaderProgram_s prog;
+static C3D_AttrInfo attr;
+static C3D_BufInfo buf;
+static GVtx *vbo;
+static u32 *readback;
+static int vbo_n, batch_start, wmode;
+static TexSlot texc[TEXC];
+static int texc_full, tex_dirty;
+static u8 morton[64];
+
+/* the state that a batch of triangles shares */
+typedef struct { const unsigned int *texels; u16 tw, th; u8 wrap_s, wrap_t, decal, alpha_tex, depth_write, depth_equal; } Key;
+static Key cur;
+static int cur_valid;
+
+int pica_init(void) {
+    if (ready >= 0) return ready;
+    ready = 0;
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++)
+            morton[y * 8 + x] = (u8)((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3));
+    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) return 0;
+    target = C3D_RenderTargetCreate(W, H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    vbo = linearAlloc(VBO_VERTS * sizeof(GVtx));
+    readback = linearAlloc(W * H * 4);
+    dvlb = DVLB_ParseFile(nds_pica_shader, nds_pica_shader_size);
+    if (!target || !vbo || !readback || !dvlb) return 0;
+    shaderProgramInit(&prog);
+    shaderProgramSetVsh(&prog, &dvlb->DVLE[0]);
+    AttrInfo_Init(&attr);
+    AttrInfo_AddLoader(&attr, 0, GPU_FLOAT, 4); /* position */
+    AttrInfo_AddLoader(&attr, 1, GPU_FLOAT, 4); /* colour */
+    AttrInfo_AddLoader(&attr, 2, GPU_FLOAT, 2); /* texture coordinates */
+    BufInfo_Init(&buf);
+    BufInfo_Add(&buf, vbo, sizeof(GVtx), 3, 0x210);
+    ready = 1;
+    return 1;
+}
+
+static void tex_forget(void) {
+    for (int i = 0; i < TEXC; i++)
+        if (texc[i].src) {
+            C3D_TexDelete(&texc[i].tex);
+            texc[i].src = 0;
+        }
+    texc_full = 0;
+}
+
+/* called between frames (gx_render): no GPU command uses the textures any more */
+void pica_tex_flush(void) { tex_dirty = 1; }
+
+/* the GPU copy of a decoded texture: tiled 8x8 (Morton order inside a tile), bytes A, B, G, R; row t of the DS texture is v = t/h */
+static C3D_Tex *tex_get(const unsigned int *src, int w, int h) {
+    u32 at = ((u32)(uintptr_t)src >> 4) * 2654435761u >> 22 & (TEXC - 1);
+    for (int probe = 0; probe < TEXC; probe++, at = (at + 1) & (TEXC - 1)) {
+        TexSlot *e = &texc[at];
+        if (e->src == src && e->w == w && e->h == h) return &e->tex;
+        if (e->src) continue;
+        if (texc_full || !C3D_TexInit(&e->tex, (u16)w, (u16)h, GPU_RGBA8)) {
+            texc_full = 1; /* the linear heap is full: the next frame starts again from an empty cache */
+            tex_dirty = 1;
+            return 0;
+        }
+        u32 *dst = e->tex.data;
+        for (int y = 0; y < h; y++) {
+            const unsigned int *row = src + y * w;
+            u32 *tiles = dst + (y >> 3) * (w >> 3) * 64;
+            const u8 *m = morton + (y & 7) * 8;
+            for (int x = 0; x < w; x++) tiles[(x >> 3) * 64 + m[x & 7]] = __builtin_bswap32(row[x]);
+        }
+        C3D_TexFlush(&e->tex);
+        C3D_TexSetFilter(&e->tex, GPU_NEAREST, GPU_NEAREST);
+        e->src = src;
+        e->w = (u16)w;
+        e->h = (u16)h;
+        return &e->tex;
+    }
+    return 0;
+}
+
+static void flush_batch(void) {
+    if (vbo_n > batch_start) C3D_DrawArrays(GPU_TRIANGLES, batch_start, vbo_n - batch_start);
+    batch_start = vbo_n;
+}
+
+static const GPU_TEXTURE_WRAP_PARAM wraps[3] = {GPU_CLAMP_TO_EDGE, GPU_REPEAT, GPU_MIRRORED_REPEAT};
+
+static void apply(const Key *k) {
+    C3D_DepthTest(true, k->depth_equal ? GPU_LEQUAL : GPU_LESS, k->depth_write ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_Tex *t = k->texels ? tex_get(k->texels, k->tw, k->th) : 0;
+    if (!t) {
+        C3D_TexEnvSrc(env, C3D_Both, GPU_PRIMARY_COLOR, 0, 0);
+        C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+        return;
+    }
+    C3D_TexSetWrap(t, wraps[k->wrap_s], wraps[k->wrap_t]);
+    C3D_TexBind(0, t);
+    if (k->decal) {
+        /* rgb = texture * texture alpha + vertex * (1 - texture alpha) */
+        C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_TEXTURE0);
+        C3D_TexEnvOpRgb(env, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+        C3D_TexEnvFunc(env, C3D_RGB, GPU_INTERPOLATE);
+        if (k->alpha_tex) {
+            C3D_TexEnvSrc(env, C3D_Alpha, GPU_PRIMARY_COLOR, 0, 0);
+            C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+        } else { /* the holes of an opaque texture stay holes */
+            C3D_TexEnvSrc(env, C3D_Alpha, GPU_TEXTURE0, GPU_PRIMARY_COLOR, 0);
+            C3D_TexEnvFunc(env, C3D_Alpha, GPU_MODULATE);
+        }
+    } else {
+        C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, 0);
+        C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+    }
+}
+
+void pica_begin(const PicaFrame *f) {
+    if (tex_dirty) {
+        tex_forget();
+        tex_dirty = 0;
+    }
+    C3D_FrameBegin(0);
+    C3D_FrameDrawOn(target);
+    C3D_BindProgram(&prog);
+    C3D_SetAttrInfo(&attr);
+    C3D_SetBufInfo(&buf);
+    C3D_CullFace(GPU_CULL_NONE); /* gx3d.c has culled */
+    u32 c = f->clear;
+    float d = f->clear_depth < 0 ? 0 : f->clear_depth > 1 ? 1 : f->clear_depth;
+    C3D_RenderTargetClear(target, C3D_CLEAR_ALL, __builtin_bswap32(c), (u32)(d * 0xFFFFFF));
+    C3D_SetViewport((u32)f->vx, (u32)f->vy, (u32)f->vw, (u32)f->vh);
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)f->vx, (u32)f->vy, (u32)(f->vx + f->vw), (u32)(f->vy + f->vh));
+    /* depth = -z/w: gx3d.c gives z/w in -1..1 (near at -1), the vertices carry -(z + w) / 2 */
+    C3D_DepthMap(true, -1.0f, 0.0f);
+    wmode = f->wmode;
+    if (f->blend)
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_MAX, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE);
+    else
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_AlphaTest(true, GPU_GREATER, f->alpha_ref);
+    vbo_n = batch_start = 0;
+    cur_valid = 0;
+}
+
+void pica_poly(const PicaPoly *p) {
+    if (p->n < 3 || vbo_n + (p->n - 2) * 3 > VBO_VERTS) return;
+    Key k = {p->texels, p->tex_w, p->tex_h, p->wrap_s, p->wrap_t, p->decal, p->alpha_tex, p->depth_write, p->depth_equal};
+    if (!k.texels) k.tw = k.th = k.wrap_s = k.wrap_t = k.decal = k.alpha_tex = 0;
+    if (!cur_valid || memcmp(&k, &cur, sizeof k)) {
+        flush_batch();
+        apply(&k);
+        cur = k;
+        cur_valid = 1;
+    }
+    float is = p->tex_w ? 1.0f / p->tex_w : 0, it = p->tex_h ? 1.0f / p->tex_h : 0;
+    GVtx g[10];
+    for (int i = 0; i < p->n; i++) {
+        const PicaVtx *v = &p->v[i];
+        GVtx *o = &g[i];
+        o->x = v->x;
+        o->y = v->y;
+        o->w = v->w;
+        /* z mode: depth (z/w + 1) / 2; w mode: depth w / 4096, linear between the vertices */
+        o->z = wmode ? -v->w * v->w * (1.0f / 4096) : -(v->z + v->w) * 0.5f;
+        o->r = v->r;
+        o->g = v->g;
+        o->b = v->b;
+        o->a = v->a;
+        o->s = v->s * is;
+        o->t = v->t * it;
+    }
+    for (int i = 1; i + 1 < p->n; i++) {
+        vbo[vbo_n++] = g[0];
+        vbo[vbo_n++] = g[i];
+        vbo[vbo_n++] = g[i + 1];
+    }
+}
+
+void pica_submit(void) {
+    flush_batch();
+    GSPGPU_FlushDataCache(vbo, (u32)vbo_n * sizeof(GVtx));
+    C3D_FrameEnd(GX_CMDLIST_FLUSH);
+}
+
+void pica_finish(unsigned int *out) {
+    /* waits for the drawing, then copies the tiled target to a linear buffer (row 0 = the top of the picture) */
+    C3D_SyncDisplayTransfer((u32 *)target->frameBuf.colorBuf, GX_BUFFER_DIM(W, H), readback, GX_BUFFER_DIM(W, H),
+                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4); /* 0.25 ms; through GSP: 1.7 ms */
+    for (int y = 0; y < H; y++) {
+        const u32 *src = readback + y * W;
+        unsigned int *dst = out + y * W;
+        for (int x = 0; x < W; x++) dst[x] = __builtin_bswap32(src[x]);
+    }
+}
+#else
+typedef int gx3d_pica_unused; /* the PC builds: nothing */
+#endif
