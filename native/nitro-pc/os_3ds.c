@@ -35,6 +35,7 @@
 #define ARGS_PATH "sdmc:/nds2cia/args.txt"
 
 static FILE *log_file;
+static LightLock log_lock; /* os_stderr_write runs on every thread; os_exit closes the file */
 static Handle proc;
 
 /* libctru splits the free application memory half and half between the heap and the linear heap by default; the linear
@@ -54,6 +55,7 @@ int main(void) {
     gfxSetDoubleBuffering(GFX_TOP, false);
     gfxSetDoubleBuffering(GFX_BOTTOM, false);
     mkdir("sdmc:/nds2cia", 0777);
+    LightLock_Init(&log_lock);
     log_file = fopen(LOG_PATH, "w");
     svcDuplicateHandle(&proc, CUR_PROCESS_HANDLE);
     if (log_file) fprintf(log_file, "nds2cia: heap %lu KB, linear heap %lu KB, application memory %lu KB\n",
@@ -61,7 +63,7 @@ int main(void) {
     LightEvent_Init(&in_event, RESET_ONESHOT);
     int32_t prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    launcher = threadCreate(launcher_thread, 0, 0x8000, prio - 1, 0, true); /* above the game, on its core: VBlank-paced */
+    launcher = threadCreate(launcher_thread, 0, 0x8000, prio - 1, 0, false); /* above the game, on its core: VBlank-paced; joined at exit */
     nds_start();
     return 3;
 }
@@ -139,24 +141,36 @@ int os_file_save(const char *path, const void *data, u32 size) {
 
 /* ------------------------------------------------------------------ process */
 static int audio_open;
-static volatile int launcher_stop, launcher_stopped;
+static volatile int launcher_stop, exiting;
 void os_exit(u32 code) {
-    /* the launcher thread reads HID and writes the framebuffers: it must stop before libctru closes them */
-    if (launcher && threadGetCurrent() != launcher) {
-        launcher_stop = 1;
-        for (int i = 0; i < 100 && !launcher_stopped; i++) svcSleepThread(1000000);
-    }
-    if (log_file) { fprintf(log_file, "exit %u\n", (unsigned)code); fclose(log_file); log_file = 0; }
-    /* back to the Homebrew Launcher through libctru's exit (services closed); the DSP is released first */
+    /* one caller only: a second one (another thread failing meanwhile) waits for the process to end */
+    if (__atomic_exchange_n(&exiting, 1, __ATOMIC_SEQ_CST))
+        for (;;) svcSleepThread(1000000000);
+    /* the launcher thread reads HID and writes the framebuffers: it stops for good before they are closed */
+    launcher_stop = 1;
+    if (launcher && threadGetCurrent() != launcher) threadJoin(launcher, U64_MAX);
+    LightLock_Lock(&log_lock);
+    FILE *f = log_file;
+    log_file = 0;
+    LightLock_Unlock(&log_lock);
+    if (f) { fprintf(f, "exit %u\n", (unsigned)code); fclose(f); }
+    /* Back to the Homebrew Launcher through libctru's exit(), which also closes APT and the other services: ending the
+     * process with svcExitProcess alone left the launcher's netloader unable to accept a connection afterwards (checked
+     * on a New 3DS). The DSP and the GPU are released first. The game, render and sound threads are still running
+     * while exit() closes the services; they do not use them (render and sound only touch the runtime's memory and
+     * the DSP buffers, released by ndspExit before). */
     if (audio_open) ndspExit();
     gfxExit();
     exit((int)code);
 }
 
 void os_stderr_write(const void *buf, u32 size) {
-    if (!log_file) return;
-    fwrite(buf, 1, size, log_file);
-    fflush(log_file);
+    LightLock_Lock(&log_lock);
+    if (log_file) {
+        fwrite(buf, 1, size, log_file);
+        fflush(log_file);
+    }
+    LightLock_Unlock(&log_lock);
 }
 
 /* standard input: the packets of the launcher thread */
@@ -174,8 +188,9 @@ u32 os_stdin_read(void *buf, u32 max) {
 }
 
 static void in_push(const void *data, u32 size) {
+    /* whole packets only: present.c reads fixed 16-byte packets, a partial one would shift every later packet */
+    if (sizeof in_buf - (in_head - in_tail) < size) return; /* full: the reader is behind, drop the packet */
     for (u32 i = 0; i < size; i++) {
-        if (in_head - in_tail >= sizeof in_buf) break; /* full: the reader is behind, drop */
         in_buf[in_head % sizeof in_buf] = ((const u8 *)data)[i];
         in_head++;
     }
@@ -341,7 +356,6 @@ static void launcher_thread(void *arg) {
             since = now;
         }
     }
-    launcher_stopped = 1;
 }
 
 /* ------------------------------------------------------------------ network (none) */

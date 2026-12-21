@@ -74,6 +74,7 @@ void present_config(int *scale, int *ds_width) {
     int k = cfg_scale, w = cfg_width;
     if (k < 1) k = 1;
     if (k > 6) k = 6;
+    if (k > MAX_H / 192) k = MAX_H / 192; /* the frame buffers hold MAX_H rows (3DS profile: scale 1 only) */
     if (w < 256) w = 256;
     if (w * k > MAX_W) w = MAX_W / k;
     *scale = k;
