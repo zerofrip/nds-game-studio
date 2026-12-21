@@ -51,6 +51,7 @@ static LightEvent in_event; /* input packets waiting for present.c's input threa
 void nds_start(void);
 int main(void) {
     osSetSpeedupEnable(true); /* New 3DS: 804 MHz and the L2 cache */
+    APT_SetAppCpuTimeLimit(80); /* core 1 for helper threads */
     gfxInitDefault();
     gfxSetDoubleBuffering(GFX_TOP, false);
     gfxSetDoubleBuffering(GFX_BOTTOM, false);
@@ -228,13 +229,24 @@ void *os_lib_sym(void *lib, const char *name) { return 0; }
 
 /* ------------------------------------------------------------------ threads */
 /* the game runs on the main thread (core 0); helper threads go to core 2 (New 3DS), else core 1, else core 0 */
+/* Measurement build: the runtime starts its helper threads in this order (sound, input, gfx pool, render); each gets a
+ * preferred core, the render thread alone on core 2. Core 1 (the system core) gets up to 80% for the application. */
+static int thread_count;
 int os_thread_start(OsThreadFn fn, void *arg, u32 stack_size) {
-    static const int cores[] = {2, 1, 0};
+    static const int order[] = {1, 0, 1, 2};
+    int want = thread_count < 4 ? order[thread_count] : 2;
+    thread_count++;
+    int cores[] = {want, 2, 0};
     if (!stack_size) stack_size = 0x10000;
     int32_t prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     for (int i = 0; i < 3; i++)
-        if (threadCreate((ThreadFunc)fn, arg, stack_size, prio, cores[i], true)) return 1;
+        if (threadCreate((ThreadFunc)fn, arg, stack_size, prio, cores[i], true)) {
+            char line[64];
+            int n = snprintf(line, sizeof line, "nds2cia: thread %p on core %d\n", (void *)fn, cores[i]);
+            os_stderr_write(line, n);
+            return 1;
+        }
     return 0;
 }
 
