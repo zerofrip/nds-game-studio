@@ -13,6 +13,8 @@ extern const u32 nds_pica_shader_size; /* bytes */
 #define H 192
 #define VBO_VERTS 24576
 #define TEXC 1024 /* GPU textures, a power of two */
+#define CMDBUF 0x80000 /* bytes of GPU commands per frame: a batch costs about 100 words with its state */
+#define CMD_SPARE 512  /* words kept for a batch and the end of the frame (C3D_FrameEnd) */
 
 typedef struct { float x, y, z, w, r, g, b, a, s, t; } GVtx;
 typedef struct { const unsigned int *src; u16 w, h; C3D_Tex tex; } TexSlot;
@@ -25,7 +27,8 @@ static C3D_AttrInfo attr;
 static C3D_BufInfo buf;
 static GVtx *vbo;
 static u32 *readback;
-static int vbo_n, batch_start, wmode;
+static int vbo_n, batch_start, wmode, cmd_full;
+void nds_log(const char *fmt, ...);
 static TexSlot texc[TEXC];
 static int texc_full, tex_dirty;
 static u8 morton[64];
@@ -41,7 +44,7 @@ int pica_init(void) {
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 8; x++)
             morton[y * 8 + x] = (u8)((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3));
-    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) return 0;
+    if (!C3D_Init(CMDBUF)) return 0;
     target = C3D_RenderTargetCreate(W, H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     vbo = linearAlloc(VBO_VERTS * sizeof(GVtx));
     readback = linearAlloc(W * H * 4);
@@ -78,8 +81,8 @@ static C3D_Tex *tex_get(const unsigned int *src, int w, int h) {
         TexSlot *e = &texc[at];
         if (e->src == src && e->w == w && e->h == h) return &e->tex;
         if (e->src) continue;
-        if (texc_full || !C3D_TexInit(&e->tex, (u16)w, (u16)h, GPU_RGBA8)) {
-            texc_full = 1; /* the linear heap is full: the next frame starts again from an empty cache */
+        if (texc_full || probe >= TEXC / 2 || !C3D_TexInit(&e->tex, (u16)w, (u16)h, GPU_RGBA8)) {
+            texc_full = 1; /* the linear heap or the table is full: the next frame starts again from an empty cache */
             tex_dirty = 1;
             return 0;
         }
@@ -167,9 +170,28 @@ void pica_begin(const PicaFrame *f) {
 
 void pica_poly(const PicaPoly *p) {
     if (p->n < 3 || vbo_n + (p->n - 2) * 3 > VBO_VERTS) return;
-    Key k = {p->texels, p->tex_w, p->tex_h, p->wrap_s, p->wrap_t, p->decal, p->alpha_tex, p->depth_write, p->depth_equal};
-    if (!k.texels) k.tw = k.th = k.wrap_s = k.wrap_t = k.decal = k.alpha_tex = 0;
+    Key k;
+    memset(&k, 0, sizeof k); /* the padding too: the keys are compared with memcmp */
+    if (p->texels) {
+        k.texels = p->texels;
+        k.tw = p->tex_w;
+        k.th = p->tex_h;
+        k.wrap_s = p->wrap_s;
+        k.wrap_t = p->wrap_t;
+        k.decal = p->decal;
+        k.alpha_tex = p->alpha_tex;
+    }
+    k.depth_write = p->depth_write;
+    k.depth_equal = p->depth_equal;
     if (!cur_valid || memcmp(&k, &cur, sizeof k)) {
+        /* a new batch: the command buffer must hold it (an overflow stops the console, svcBreak in libctru) */
+        u32 size, offset;
+        GPUCMD_GetBuffer(0, &size, &offset);
+        if (offset + CMD_SPARE > size) {
+            if (!cmd_full) nds_log("3D: GPU command buffer full, polygons dropped");
+            cmd_full = 1;
+            return;
+        }
         flush_batch();
         apply(&k);
         cur = k;

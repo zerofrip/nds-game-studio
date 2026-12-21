@@ -486,7 +486,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
                 if (on[n] && prio[n] == p) order[nl++] = n;
         u32 *out = screen + y * 256;
         for (int x = 0; x < 256; x++) {
-            /* les deux couches du dessus, pour le melange ; un objet passe devant les fonds de meme priorite */
+            /* the two top layers, for blending; an object goes in front of the backgrounds of its priority */
             u16 c1 = backdrop, c2 = backdrop;
             int l1 = 5, l2 = 5;
             u32 mask = L->mask[x];
