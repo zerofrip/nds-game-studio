@@ -16,6 +16,13 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   the composition by pieces of 8, so a slower core does less of them. The VBlank snapshot copies only the VRAM pages
   that a bank occupies (the others are zeros). `--profile N` logs the time of each drawing stage and the game's frame
   rate.
+  On the 3DS the keys and the stylus of the console reach the game (the input thread runs one priority above the
+  game, which the kernel does not time-slice against), the exit key combination returns to the Homebrew Launcher
+  while the game is busy, and a watchdog logs where the game thread is when its frames stop for 3 seconds.
+- Super Mario 64 DS (ASMP): the sound commands use the numbering of the launch SDK (`nds_snd_launch_ids`: from 21 up,
+  4 apart from today's numbers). Before, its SHARED_WORK command was not recognised, the replies to its command lists
+  never came and the game stopped for good once 8 lists were waiting, at the title screen. The PC build likely had
+  the same stop (it had only been run without input).
 - CI du SDK des mods : le modèle se compile de nouveau sous Windows. Le runner Windows de GitHub n'a plus
   `unzip` ; l'archive du SDK s'ouvre avec Python. Rien ne change pour les créateurs de mods.
 

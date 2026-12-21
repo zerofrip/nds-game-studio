@@ -20,6 +20,8 @@ typedef struct { float x, y, z, w, r, g, b, a, s, t; } GVtx;
 typedef struct { const unsigned int *src; u16 w, h; C3D_Tex tex; } TexSlot;
 
 static int ready = -1;
+static LightLock gpu_lock; /* held by the render thread from pica_begin to pica_finish */
+volatile int pica_stage;   /* 1 drawing, 2 submitted, 3 reading back, 0 idle (os_3ds.c watchdog) */
 static C3D_RenderTarget *target;
 static DVLB_s *dvlb;
 static shaderProgram_s prog;
@@ -41,6 +43,7 @@ static int cur_valid;
 int pica_init(void) {
     if (ready >= 0) return ready;
     ready = 0;
+    LightLock_Init(&gpu_lock);
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 8; x++)
             morton[y * 8 + x] = (u8)((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3));
@@ -146,6 +149,8 @@ void pica_begin(const PicaFrame *f) {
         tex_forget();
         tex_dirty = 0;
     }
+    LightLock_Lock(&gpu_lock);
+    pica_stage = 1;
     C3D_FrameBegin(0);
     C3D_FrameDrawOn(target);
     C3D_BindProgram(&prog);
@@ -226,9 +231,11 @@ void pica_submit(void) {
     flush_batch();
     GSPGPU_FlushDataCache(vbo, (u32)vbo_n * sizeof(GVtx));
     C3D_FrameEnd(GX_CMDLIST_FLUSH);
+    pica_stage = 2;
 }
 
 void pica_finish(unsigned int *out) {
+    pica_stage = 3;
     /* waits for the drawing, then copies the tiled target to a linear buffer (row 0 = the top of the picture) */
     C3D_SyncDisplayTransfer((u32 *)target->frameBuf.colorBuf, GX_BUFFER_DIM(W, H), readback, GX_BUFFER_DIM(W, H),
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
@@ -239,6 +246,21 @@ void pica_finish(unsigned int *out) {
         const u32 *src = readback + y * W;
         unsigned int *dst = out + y * W;
         for (int x = 0; x < W; x++) dst[x] = __builtin_bswap32(src[x]);
+    }
+    pica_stage = 0;
+    LightLock_Unlock(&gpu_lock);
+}
+
+/* at exit (os_exit, another thread): waits up to 0.5 s for the render thread's frame to end, then releases citro3d
+ * (after a timeout citro3d is left alone, the GPU may still be busy). The lock is kept: a render thread that comes back stays in pica_begin until the process ends. */
+void pica_exit(void) {
+    if (ready != 1) return;
+    for (int i = 0; i < 50; i++) {
+        if (LightLock_TryLock(&gpu_lock) == 0) {
+            C3D_Fini();
+            return;
+        }
+        svcSleepThread(10000000);
     }
 }
 #else

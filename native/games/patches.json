@@ -4515,7 +4515,8 @@
   "values": {
    "nds_old_sdk": "1",
    "nds_tp_validity": "1",
-   "nds_gxfifo_irq": "1"
+   "nds_gxfifo_irq": "1",
+   "nds_snd_launch_ids": "1"
   },
   "names": {
    "0x01ffa9dc": "_ll_udiv",

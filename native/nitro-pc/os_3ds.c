@@ -47,6 +47,7 @@ extern uint32_t __ctru_heap_size;
 /* ------------------------------------------------------------------ launcher thread (frames out, keys in) */
 static void launcher_thread(void *arg);
 static Thread launcher;
+static Handle game_thread; /* the main thread, which runs the game */
 static LightEvent in_event; /* input packets waiting for present.c's input thread */
 
 void nds_start(void);
@@ -65,6 +66,7 @@ int main(void) {
     LightEvent_Init(&in_event, RESET_ONESHOT);
     int32_t prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    svcDuplicateHandle(&game_thread, CUR_THREAD_HANDLE); /* os_exit lowers it when another thread ends the process */
     launcher = threadCreate(launcher_thread, 0, 0x8000, prio - 1, 0, false); /* above the game, on its core: VBlank-paced; joined at exit */
     nds_start();
     return 3;
@@ -99,8 +101,15 @@ void os_mem_protect(void *p, u32 size, int prot) {
     svcControlProcessMemory(proc, a, 0, end - a, MEMOP_PROT, prot == OS_RW ? MEMPERM_READ | MEMPERM_WRITE : 0);
 }
 
+/* ------------------------------------------------------------------ watchdog
+ * Where the game thread (the main thread: threadGetCurrent() is 0 there) waits in this file, for the launcher thread's
+ * report when the game's frames stop. */
+static const char *volatile game_where = "game code";
+static volatile u32 game_calls;
+#define GAME_AT(s) do { if (!threadGetCurrent()) { game_where = (s); game_calls++; } } while (0)
+
 /* ------------------------------------------------------------------ files */
-void *os_file_load(const char *path, u32 *size) {
+static void *file_load(const char *path, u32 *size) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     fseek(f, 0, SEEK_END);
@@ -119,11 +128,22 @@ void *os_file_load(const char *path, u32 *size) {
     return data;
 }
 
+void *os_file_load(const char *path, u32 *size) {
+    GAME_AT("os_file_load");
+    void *r = file_load(path, size);
+    GAME_AT("game code");
+    return r;
+}
+
 u32 os_file_read(const char *path, void *buf, u32 max) {
+    GAME_AT("os_file_read");
     FILE *f = fopen(path, "rb");
-    if (!f) return (u32)-1;
-    u32 got = fread(buf, 1, max, f);
-    fclose(f);
+    u32 got = (u32)-1;
+    if (f) {
+        got = fread(buf, 1, max, f);
+        fclose(f);
+    }
+    GAME_AT("game code");
     return got;
 }
 
@@ -150,6 +170,9 @@ void os_exit(u32 code) {
         if (launcher && threadGetCurrent() == launcher) threadExit(0); /* the winner joins this thread: it must end */
         for (;;) svcSleepThread(1000000000);
     }
+    /* from another thread (the launcher's key combination, the watchdog's user): the game thread may be spinning on
+     * core 0, where it would starve the threads that exit() waits for; it gets the lowest priority first */
+    if (threadGetCurrent() && game_thread) svcSetThreadPriority(game_thread, 0x3F);
     /* the launcher thread reads HID and writes the framebuffers: it stops for good before they are closed */
     launcher_stop = 1;
     if (launcher && threadGetCurrent() != launcher) threadJoin(launcher, U64_MAX);
@@ -161,9 +184,11 @@ void os_exit(u32 code) {
     /* Back to the Homebrew Launcher through libctru's exit(), which also closes APT and the other services: ending the
      * process with svcExitProcess alone left the launcher's netloader unable to accept a connection afterwards (checked
      * on a New 3DS). The DSP and the GPU are released first. The game, render and sound threads are still running
-     * while exit() closes the services; they do not use them (render and sound only touch the runtime's memory and
-     * the DSP buffers, released by ndspExit before). */
+     * while exit() closes the services; sound only touches the runtime's memory and the DSP buffers, released by
+     * ndspExit before; the render thread's GPU work is ended by pica_exit. */
     if (audio_open) ndspExit();
+    void pica_exit(void);
+    pica_exit(); /* gx3d_pica.c: the render thread uses the GPU */
     gfxExit();
     exit((int)code);
 }
@@ -241,6 +266,10 @@ int os_thread_start(OsThreadFn fn, void *arg, u32 stack_size) {
     if (!stack_size) stack_size = 0x10000;
     int32_t prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    /* the input thread (second) shares core 0 with the game: the kernel does not time-slice threads of one priority,
+     * so at the game's priority it would wait for the game to block, which a busy game never does. One level above,
+     * it takes each packet as it comes and goes back to waiting (os_stdin_read). */
+    if (thread_count == 2) prio--;
     for (int i = 0; i < 3; i++)
         if (threadCreate((ThreadFunc)fn, arg, stack_size, prio, cores[i], true)) {
             char line[64];
@@ -258,8 +287,16 @@ void os_thread_set_high_priority(void) {
 }
 
 int os_cpu_count(void) { return 2; }
-void os_sleep(u32 ms) { svcSleepThread((s64)ms * 1000000); }
-void os_yield(void) { svcSleepThread(0); }
+void os_sleep(u32 ms) {
+    GAME_AT("os_sleep");
+    svcSleepThread((s64)ms * 1000000);
+    GAME_AT("game code");
+}
+void os_yield(void) {
+    GAME_AT("os_yield");
+    svcSleepThread(0);
+    GAME_AT("game code");
+}
 
 OsEvent os_event_create(void) {
     LightEvent *e = malloc(sizeof *e);
@@ -267,7 +304,11 @@ OsEvent os_event_create(void) {
     return e;
 }
 void os_event_set(OsEvent e) { LightEvent_Signal((LightEvent *)e); }
-void os_event_wait(OsEvent e) { LightEvent_Wait((LightEvent *)e); }
+void os_event_wait(OsEvent e) {
+    GAME_AT("os_event_wait");
+    LightEvent_Wait((LightEvent *)e);
+    GAME_AT("game code");
+}
 
 void os_stack_bounds(uptr *lo, uptr *hi) { *lo = *hi = 0; }
 void os_set_stack_bounds(uptr lo, uptr hi) {}
@@ -322,9 +363,24 @@ static void launcher_thread(void *arg) {
     u32 last_seq = 0, shown = 0;
     u64 since = svcGetSystemTick();
     u16 last[8] = {0xFFFF};
+    extern u32 nds_frame;
+    extern volatile int pica_stage;
+    u32 seen_frame = 0, still = 0, calls_then = 0;
     while (!launcher_stop) {
         gspWaitForVBlank();
         if (launcher_stop) break;
+        /* the game's frames stopped for 3 s: where its thread is, once per stop (again after 10 s) */
+        if (nds_frame != seen_frame) {
+            seen_frame = nds_frame;
+            still = 0;
+        } else if (nds_frame && (++still == 180 || still == 780)) { /* frame 0: still loading */
+            char line[160];
+            int n = snprintf(line, sizeof line, "nds2cia: game frame %lu stopped for %lu s: game thread in %s, %lu calls since, gpu stage %d\n",
+                             (unsigned long)nds_frame, (unsigned long)(still / 60), (const char *)game_where,
+                             (unsigned long)(game_calls - calls_then), pica_stage);
+            os_stderr_write(line, n);
+            calls_then = game_calls;
+        }
         hidScanInput();
         u32 held = hidKeysHeld();
         if ((held & (KEY_START | KEY_SELECT | KEY_L | KEY_R)) == (KEY_START | KEY_SELECT | KEY_L | KEY_R)) os_exit(0);

@@ -12,7 +12,7 @@ typedef struct SNDCommand {
     u32 arg[4];
 } SNDCommand;
 
-extern const u32 nds_old_sdk, nds_snd_new_ids, nds_snd_old_ids;
+extern const u32 nds_old_sdk, nds_snd_new_ids, nds_snd_old_ids, nds_snd_launch_ids;
 static volatile u32 *shared; /* SNDSharedWork (dans la memoire DS) : son premier mot compte les listes de commandes traitees */
 static u32 logged;
 
@@ -34,6 +34,10 @@ static void snd_list(u32 addr) {
          * nds_snd_new_ids (Sims 2) : vieux SDK pour le reste, mais les numeros du son sont deja ceux d'aujourd'hui */
         /* nds_snd_old_ids (Zoo Keeper) : fils du SDK recent, mais numeros du son des premiers SDK (SHARED_WORK = 26) */
         u32 id = ((nds_old_sdk && !nds_snd_new_ids) || nds_snd_old_ids) && c->id >= 3 ? c->id + 3 : c->id;
+        /* nds_snd_launch_ids (Super Mario 64 DS): SDK of the launch games, without MASTER_PAN either: 21 and up are
+         * 4 apart (OUTPUT_SELECTOR = 21, SHARED_WORK = 25). Without SHARED_WORK the game's replies never come and its
+         * command queue fills up (8 lists), then it waits forever. */
+        if (nds_snd_launch_ids && c->id >= 21) id = c->id + 4;
         static int snd_log = -1, snd_logged; /* essais : --snd-log ecrit les 200 premieres commandes du son */
         if (snd_log < 0) snd_log = nds_arg("--snd-log", 0);
         if (snd_log && snd_logged++ < 200) nds_log("son : commande %u (jeu %u) %x %x %x %x", id, c->id, c->arg[0], c->arg[1], c->arg[2], c->arg[3]);
@@ -41,6 +45,10 @@ static void snd_list(u32 addr) {
         snd_command(id, c->arg);
     }
     if (shared) shared[0]++;
+    else {
+        static u32 warned;
+        if (!warned++) nds_log("sound: command list without SHARED_WORK, no reply goes to the game (command ids?)");
+    }
 }
 
 /* ------------------------------------------------------------------ sauvegarde de la carte */
