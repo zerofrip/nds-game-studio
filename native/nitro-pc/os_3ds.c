@@ -1,0 +1,384 @@
+/* System layer for the Nintendo 3DS (libctru, devkitARM): everything the runtime asks of the platform (os.h).
+ *
+ * Memory: DS address = host address (nds_mem = 0). The 3DS cannot reserve a 4 GB window, but a process can mirror heap
+ * pages to fixed addresses below 0x08000000 with svcControlProcessMemory(MEMOP_MAP) (checked on a New 3DS: 0x02000000,
+ * 0x04000000, code runs there). The source pages lose their access rights while mapped: only the mirror is used.
+ * Requests for an address at or above 0x08000000 (the runtime's thread stacks, DS 0x20000000 and up) get ordinary heap
+ * memory: they are not DS memory, the translated code only needs them above 0x01000000 (IS_IO in arm2c.py).
+ *
+ * The launcher's part: on the PC the runtime writes its frames to shared memory (--shm) and reads key packets on
+ * standard input (--pipe). Here a thread of this file plays the launcher: at each VBlank it copies the last finished
+ * frames to the two screens and sends the 3DS buttons and the touch screen as 16-byte packets (present.c input_thread).
+ *
+ * Arguments: sdmc:/nds2cia/args.txt, one argument per line; the first is the ROM. Log: sdmc:/nds2cia/log.txt. */
+#include <3ds.h>
+#include <malloc.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+/* libctru's u32/s32 are (unsigned) long, nitro.h's are (unsigned) int (the same on ARM): nitro.h's names are renamed here */
+#define u8 nds_u8
+#define s8 nds_s8
+#define u16 nds_u16
+#define s16 nds_s16
+#define u32 nds_u32
+#define s32 nds_s32
+#define u64 nds_u64
+#define s64 nds_s64
+#include "nitro.h"
+#include "os.h"
+
+#define LOG_PATH "sdmc:/nds2cia/log.txt"
+#define ARGS_PATH "sdmc:/nds2cia/args.txt"
+
+static FILE *log_file;
+static Handle proc;
+
+/* libctru splits the free application memory half and half between the heap and the linear heap by default; the linear
+ * heap only holds the framebuffers and the sound buffers here, the DS memory and the ROM go to the heap */
+uint32_t __ctru_linear_heap_size = 8u << 20;
+extern uint32_t __ctru_heap_size;
+
+/* ------------------------------------------------------------------ launcher thread (frames out, keys in) */
+static void launcher_thread(void *arg);
+
+void nds_start(void);
+int main(void) {
+    osSetSpeedupEnable(true); /* New 3DS: 804 MHz and the L2 cache */
+    gfxInitDefault();
+    gfxSetDoubleBuffering(GFX_TOP, false);
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    mkdir("sdmc:/nds2cia", 0777);
+    log_file = fopen(LOG_PATH, "w");
+    svcDuplicateHandle(&proc, CUR_PROCESS_HANDLE);
+    if (log_file) fprintf(log_file, "nds2cia: heap %lu KB, linear heap %lu KB, application memory %lu KB\n",
+                          __ctru_heap_size >> 10, __ctru_linear_heap_size >> 10, osGetMemRegionSize(MEMREGION_APPLICATION) >> 10);
+    os_thread_start(launcher_thread, 0, 0x8000);
+    nds_start();
+    return 3;
+}
+
+/* ------------------------------------------------------------------ memory */
+#define MIRROR_LIMIT 0x08000000u
+
+void *os_mem_alloc(void *want, u32 size) {
+    if (!size) size = 1;
+    u32 pages = (size + 0xFFF) & ~0xFFFu;
+    if (want && (u32)want < MIRROR_LIMIT) {
+        u32 at = (u32)want & ~0xFFFu, end = ((u32)want + size + 0xFFF) & ~0xFFFu;
+        void *src = memalign(0x1000, end - at);
+        if (!src) return 0;
+        memset(src, 0, end - at);
+        if (R_FAILED(svcControlProcessMemory(proc, at, (u32)src, end - at, MEMOP_MAP, MEMPERM_READ | MEMPERM_WRITE))) {
+            free(src);
+            return 0;
+        }
+        return want; /* src stays allocated for good: it backs the mirror */
+    }
+    void *p = memalign(0x1000, pages);
+    if (p) memset(p, 0, pages);
+    return p;
+}
+
+void *os_mem_window(void) { return 0; } /* not used: nds_mem = 0 (core.c, __3DS__) */
+
+void os_mem_protect(void *p, u32 size, int prot) {
+    u32 a = (u32)p & ~0xFFFu, end = ((u32)p + size + 0xFFF) & ~0xFFFu;
+    svcControlProcessMemory(proc, a, 0, end - a, MEMOP_PROT, prot == OS_RW ? MEMPERM_READ | MEMPERM_WRITE : 0);
+}
+
+/* ------------------------------------------------------------------ files */
+void *os_file_load(const char *path, u32 *size) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    u8 *data = n > 0 ? os_mem_alloc(0, (u32)n) : 0;
+    if (!data) { fclose(f); return 0; }
+    u32 got = 0;
+    while (got < (u32)n) {
+        size_t r = fread(data + got, 1, (u32)n - got > 0x100000 ? 0x100000 : (u32)n - got, f);
+        if (!r) break;
+        got += r;
+    }
+    fclose(f);
+    *size = got;
+    return data;
+}
+
+u32 os_file_read(const char *path, void *buf, u32 max) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return (u32)-1;
+    u32 got = fread(buf, 1, max, f);
+    fclose(f);
+    return got;
+}
+
+OsFile os_file_create(const char *path) {
+    FILE *f = fopen(path, "wb");
+    return f ? (OsFile)f : OS_BAD_FILE;
+}
+int os_file_write(OsFile f, const void *data, u32 size) { return fwrite(data, 1, size, (FILE *)f) == size ? 0 : -1; }
+void os_file_close(OsFile f) { fclose((FILE *)f); }
+int os_file_save(const char *path, const void *data, u32 size) {
+    OsFile f = os_file_create(path);
+    if (f == OS_BAD_FILE) return -1;
+    int r = os_file_write(f, data, size);
+    os_file_close(f);
+    return r;
+}
+
+/* ------------------------------------------------------------------ process */
+static int audio_open;
+void os_exit(u32 code) {
+    if (log_file) { fprintf(log_file, "exit %u\n", (unsigned)code); fclose(log_file); log_file = 0; }
+    /* back to the Homebrew Launcher through libctru's exit (services closed); the DSP is released first */
+    if (audio_open) ndspExit();
+    gfxExit();
+    exit((int)code);
+}
+
+void os_stderr_write(const void *buf, u32 size) {
+    if (!log_file) return;
+    fwrite(buf, 1, size, log_file);
+    fflush(log_file);
+}
+
+/* standard input: the packets of the launcher thread */
+static u8 in_buf[256];
+static volatile u32 in_head, in_tail;
+static LightEvent in_event;
+
+u32 os_stdin_read(void *buf, u32 max) {
+    while (in_head == in_tail) LightEvent_Wait(&in_event);
+    u32 n = 0;
+    while (n < max && in_tail != in_head) {
+        ((u8 *)buf)[n++] = in_buf[in_tail % sizeof in_buf];
+        in_tail++;
+    }
+    return n;
+}
+
+static void in_push(const void *data, u32 size) {
+    for (u32 i = 0; i < size; i++) {
+        if (in_head - in_tail >= sizeof in_buf) break; /* full: the reader is behind, drop */
+        in_buf[in_head % sizeof in_buf] = ((const u8 *)data)[i];
+        in_head++;
+    }
+    LightEvent_Signal(&in_event);
+}
+
+int os_get_args(const char **argv, int max) {
+    static char text[2048];
+    static const char *args[32];
+    static int argc;
+    if (!argc) {
+        args[argc++] = "nds2cia";
+        u32 n = os_file_read(ARGS_PATH, text, sizeof text - 1);
+        if (n == (u32)-1) n = 0;
+        text[n] = 0;
+        for (char *p = text; *p && argc < 28;) {
+            char *line = p;
+            while (*p && *p != '\n' && *p != '\r') p++;
+            if (*p) *p++ = 0;
+            if (*line) args[argc++] = line;
+        }
+        args[argc++] = "--shm";
+        args[argc++] = "3ds";
+        args[argc++] = "--pipe";
+    }
+    int n = argc < max ? argc : max;
+    for (int i = 0; i < n; i++) argv[i] = args[i];
+    return n;
+}
+
+void *os_lib_open(const char *path) { return 0; }
+void *os_lib_sym(void *lib, const char *name) { return 0; }
+
+/* ------------------------------------------------------------------ threads */
+/* the game runs on the main thread (core 0); helper threads go to core 2 (New 3DS), else core 1, else core 0 */
+int os_thread_start(OsThreadFn fn, void *arg, u32 stack_size) {
+    static const int cores[] = {2, 1, 0};
+    if (!stack_size) stack_size = 0x10000;
+    int32_t prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    for (int i = 0; i < 3; i++)
+        if (threadCreate((ThreadFunc)fn, arg, stack_size, prio, cores[i], true)) return 1;
+    return 0;
+}
+
+void os_thread_set_high_priority(void) {
+    int32_t prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    if (prio > 0x19) svcSetThreadPriority(CUR_THREAD_HANDLE, prio - 1);
+}
+
+int os_cpu_count(void) { return 2; }
+void os_sleep(u32 ms) { svcSleepThread((s64)ms * 1000000); }
+void os_yield(void) { svcSleepThread(0); }
+
+OsEvent os_event_create(void) {
+    LightEvent *e = malloc(sizeof *e);
+    if (e) LightEvent_Init(e, RESET_ONESHOT);
+    return e;
+}
+void os_event_set(OsEvent e) { LightEvent_Signal((LightEvent *)e); }
+void os_event_wait(OsEvent e) { LightEvent_Wait((LightEvent *)e); }
+
+void os_stack_bounds(uptr *lo, uptr *hi) { *lo = *hi = 0; }
+void os_set_stack_bounds(uptr lo, uptr hi) {}
+void *os_thread_self(void) { return 0; }
+int os_thread_sample(void *thread, uptr *ip, uptr *sp) { *ip = *sp = 0; return 0; }
+
+/* ------------------------------------------------------------------ time */
+s64 os_time_freq(void) { return SYSCLOCK_ARM11; }
+s64 os_time_now(void) { return (s64)svcGetSystemTick(); }
+void os_time_hires(void) {}
+void os_local_time(OsTime *t) {
+    time_t now = time(0);
+    struct tm *tm = gmtime(&now); /* the 3DS clock is local time already */
+    t->year = (u32)tm->tm_year + 1900;
+    t->month = (u32)tm->tm_mon + 1;
+    t->dow = (u32)tm->tm_wday;
+    t->day = (u32)tm->tm_mday;
+    t->hour = (u32)tm->tm_hour;
+    t->minute = (u32)tm->tm_min;
+    t->second = (u32)tm->tm_sec;
+}
+
+/* ------------------------------------------------------------------ frames (present.c's shared memory) */
+/* present.c: header (4096 bytes), then two sets of two screens, MAX_W x MAX_H pixels of 4 bytes (256 x 192 on the 3DS) */
+#define SHM_HEADER 4096
+#define FRAME_W 256
+#define FRAME_H 192
+typedef struct { volatile u32 seq, width, height, front, protocol, flags, notice_seq, notice_ms; } ShmHeader;
+static u8 *shm;
+
+void *os_shm_open(const char *name) {
+    if (!shm) shm = os_mem_alloc(0, SHM_HEADER + 4 * FRAME_W * FRAME_H * 4);
+    return shm;
+}
+
+/* a 256 x 192 frame (bytes R, G, B, A) to a framebuffer (BGR8, rotated: columns of `height` pixels) */
+static void blit(const u32 *src, u8 *fb, int fb_w, int fb_h) {
+    int ox = (fb_w - FRAME_W) / 2, oy = (fb_h - FRAME_H) / 2;
+    for (int x = 0; x < FRAME_W; x++) {
+        u8 *col = fb + ((x + ox) * fb_h + (fb_h - 1 - oy)) * 3;
+        const u32 *s = src + x;
+        for (int y = 0; y < FRAME_H; y++, s += FRAME_W, col -= 3) {
+            u32 c = *s;
+            col[0] = (u8)(c >> 16);
+            col[1] = (u8)(c >> 8);
+            col[2] = (u8)c;
+        }
+    }
+}
+
+static void launcher_thread(void *arg) {
+    LightEvent_Init(&in_event, RESET_ONESHOT);
+    u32 last_seq = 0;
+    u16 last[8] = {0xFFFF};
+    for (;;) {
+        gspWaitForVBlank();
+        hidScanInput();
+        u32 held = hidKeysHeld();
+        if ((held & (KEY_START | KEY_SELECT | KEY_L | KEY_R)) == (KEY_START | KEY_SELECT | KEY_L | KEY_R)) os_exit(0);
+        /* the DS key bits 0-11 (A, B, Select, Start, Right, Left, Up, Down, R, L, X, Y) are the 3DS ones; the circle
+         * pad works as the d-pad */
+        u16 keys = (u16)(held & 0xFFF);
+        if (held & KEY_CPAD_RIGHT) keys |= KEY_DRIGHT;
+        if (held & KEY_CPAD_LEFT) keys |= KEY_DLEFT;
+        if (held & KEY_CPAD_UP) keys |= KEY_DUP;
+        if (held & KEY_CPAD_DOWN) keys |= KEY_DDOWN;
+        u16 packet[8] = {keys, 0, 0, 0, FRAME_W, 1, 0, 0};
+        if (held & KEY_TOUCH) {
+            touchPosition t;
+            hidTouchRead(&t);
+            int x = (int)t.px - (320 - FRAME_W) / 2, y = (int)t.py - (240 - FRAME_H) / 2;
+            if (x >= 0 && x < FRAME_W && y >= 0 && y < FRAME_H) {
+                packet[1] = 1;
+                packet[2] = (u16)x;
+                packet[3] = (u16)y;
+            }
+        }
+        if (memcmp(packet, last, sizeof packet)) {
+            memcpy(last, packet, sizeof packet);
+            in_push(packet, sizeof packet);
+        }
+        if (!shm) continue;
+        ShmHeader *h = (ShmHeader *)shm;
+        if (h->seq == last_seq) continue;
+        last_seq = h->seq;
+        const u32 *frames = (const u32 *)(shm + SHM_HEADER);
+        u32 set = h->front & 1;
+        blit(frames + (set * 2 + 0) * FRAME_W * FRAME_H, gfxGetFramebuffer(GFX_TOP, GFX_LEFT, 0, 0), 400, 240);
+        blit(frames + (set * 2 + 1) * FRAME_W * FRAME_H, gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, 0, 0), 320, 240);
+        gfxFlushBuffers();
+    }
+}
+
+/* ------------------------------------------------------------------ network (none) */
+u32 os_tcp_listen(u32 port) { return OS_NO_SOCKET; }
+u32 os_tcp_accept(u32 listener) { return OS_NO_SOCKET; }
+u32 os_tcp_connect(const char *host, u32 port) { return OS_NO_SOCKET; }
+void os_tcp_send(u32 s, const void *data, u32 size) {}
+int os_tcp_recv(u32 s, void *buf, u32 max) { return 0; }
+void os_tcp_close(u32 s) {}
+
+/* ------------------------------------------------------------------ processor exceptions (none: translated mode only) */
+void os_fault_install(OsFaultFn fn) {}
+uptr os_fault_reg(const OsFault *f, int reg) { return 0; }
+void os_fault_set_step(OsFault *f, int on) {}
+void os_fault_call(OsFault *f, void (*fn)(void)) {}
+
+/* ------------------------------------------------------------------ sound (DSP) */
+#define BUFFERS 6
+struct OsAudio {
+    ndspWaveBuf wave[BUFFERS];
+    s16 *data;
+    u32 frames, cur;
+};
+static struct OsAudio audio;
+
+OsAudio *os_audio_open(u32 rate, u32 frames) {
+    OsAudio *a = &audio;
+    if (a->data || !frames) return 0;
+    if (R_FAILED(ndspInit())) return 0;
+    audio_open = 1;
+    a->data = linearAlloc(BUFFERS * frames * 4);
+    if (!a->data) { ndspExit(); return 0; }
+    memset(a->data, 0, BUFFERS * frames * 4);
+    a->frames = frames;
+    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+    ndspChnReset(0);
+    ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
+    ndspChnSetRate(0, (float)rate);
+    ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+    float mix[12] = {1.0f, 1.0f};
+    ndspChnSetMix(0, mix);
+    for (int i = 0; i < BUFFERS; i++) {
+        a->wave[i].data_vaddr = a->data + i * frames * 2;
+        a->wave[i].nsamples = frames;
+        a->wave[i].status = NDSP_WBUF_FREE;
+    }
+    return a;
+}
+
+u32 os_audio_depth(OsAudio *a) { return BUFFERS; }
+
+s16 *os_audio_acquire(OsAudio *a) {
+    ndspWaveBuf *w = &a->wave[a->cur];
+    while (w->status == NDSP_WBUF_QUEUED || w->status == NDSP_WBUF_PLAYING) svcSleepThread(1000000);
+    return (s16 *)w->data_vaddr;
+}
+
+void os_audio_submit(OsAudio *a) {
+    ndspWaveBuf *w = &a->wave[a->cur];
+    DSP_FlushDataCache(w->data_vaddr, a->frames * 4);
+    ndspChnWaveBufAdd(0, w);
+    a->cur = (a->cur + 1) % BUFFERS;
+}

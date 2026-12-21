@@ -13,9 +13,20 @@ extern const unsigned nds_fn_count;
 #define CODE_LO 0x01FF8000u
 #define CODE_HI 0x02400000u
 #define CODE_N ((CODE_HI - CODE_LO) / 2)
+#ifdef __3DS__
+/* 3DS: on the heap. The program and its .bss load from 0x00100000 and must end below the DS addresses (0x01FF0000);
+ * 8 MB of .bss here would cross them */
+void *os_mem_alloc(void *want, u32 size);
+static void **code_map;
+#else
 static void *code_map[CODE_N];
+#endif
 
 void nds_code_map_init(void) {
+#ifdef __3DS__
+    code_map = os_mem_alloc(0, CODE_N * sizeof *code_map);
+    if (!code_map) nds_fatal("call table: out of memory");
+#endif
     for (unsigned i = 0; i < nds_fn_count; i++) {
         u32 k = ((nds_fn_table[i].arm & ~1u) - CODE_LO) >> 1;
         if (k < CODE_N && !code_map[k]) code_map[k] = nds_fn_table[i].x86;

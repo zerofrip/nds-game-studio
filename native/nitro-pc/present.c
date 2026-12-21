@@ -45,8 +45,13 @@ void present_init(void) {
 }
 
 /* Images partagees avec le launcher : en-tete, puis deux jeux de deux ecrans, RGBA 8 bits. */
+#ifdef __3DS__ /* 3DS: DS resolution only (os_3ds.c copies the frames to the screens) */
+#define MAX_W 256
+#define MAX_H 192
+#else
 #define MAX_W 2688
 #define MAX_H 1152
+#endif
 #define SHM_HEADER 4096
 /* En-tete de la memoire partagee (native_game.rs) : le module y ecrit ses images, et ce qu'il demande au launcher.
  * protocol 2 : le launcher envoie alors le paquet de 64 octets (input_thread). flags : bit 0 = retenir le curseur,

@@ -563,7 +563,7 @@ void nds_start(void) {
     parse_args();
     nds_fixed_clock = nds_arg("--fixed-clock", 0);
     os_fault_install(on_exception);
-#if !NDS_IDENTITY
+#if !NDS_IDENTITY && !defined(__3DS__) /* 3DS: no 4 GB window, the DS memory is mirrored at the DS addresses (os_3ds.c) */
     nds_mem = (uptr)os_mem_window();
     if (!nds_mem) nds_fatal("fenetre de memoire DS impossible a reserver");
 #endif
@@ -573,7 +573,9 @@ void nds_start(void) {
     reserve(0x05000000u, 0x00001000u); /* palettes */
     reserve(0x06000000u, 0x00A00000u); /* VRAM */
     reserve(0x07000000u, 0x00001000u); /* OAM */
+#ifndef __3DS__ /* 3DS: 0x08000000 is the start of the heap; the GBA slot stays unmapped */
     reserve(0x08000000u, 0x02010000u); /* slot GBA : vide */
+#endif
     const char *rom = argc_ > 1 ? argv_[1] : 0;
     if (!rom) nds_fatal("usage : jeu.exe <rom.nds>");
     load_file(rom);
@@ -606,7 +608,11 @@ void nds_start(void) {
         os_thread_start(prof_thread, 0, 0x10000);
     }
     /* grande pile, allouee apres la memoire DS pour ne pas la gener */
+#ifdef __3DS__
+    enum { MAIN_STACK = 4 << 20 };
+#else
     enum { MAIN_STACK = 16 << 20 };
+#endif
     u8 *stack = stack_alloc(MAIN_STACK);
     os_set_stack_bounds((uptr)stack, (uptr)(stack + MAIN_STACK));
     /* marge : une fonction traduite lit ses STACK_ARGS arguments, jusqu'a 32 mots ("stack_args") ; 64 octets par defaut */

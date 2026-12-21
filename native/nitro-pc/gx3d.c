@@ -13,7 +13,11 @@ static inline int interp_on(void) {
     return on;
 }
 
+#ifdef __3DS__ /* 3DS: the DS draws at most 2048 polygons per frame; 8192 x 5 lists are 30 MB of .bss */
+#define MAX_POLYS 2048
+#else
 #define MAX_POLYS 8192
+#endif
 static Poly polys[5][MAX_POLYS]; /* 3 listes qui tournent, la precedente pour l'interpolation, et l'image intermediaire */
 static int poly_count[5];
 static int build = 0;
@@ -611,7 +615,11 @@ static inline u32 texel(u32 texparam, u32 palbase, s32 s, s32 t) {
 
 /* ------------------------------------------------------------------ textures decodees, gardees tant que la VRAM ne change pas */
 #define TEX_TABLE 4096
+#ifdef __3DS__
+#define TEX_ARENA (8u * 1024 * 1024 / 4)
+#else
 #define TEX_ARENA (40u * 1024 * 1024 / 4)
+#endif
 typedef struct { u32 key, pal; const u32 *pixels; } TexEntry;
 static TexEntry tex_table[TEX_TABLE];
 static u32 *tex_arena;
@@ -682,8 +690,13 @@ static inline s32 wrap_coord(s32 c, s32 size, int repeat, int flip) {
 }
 
 /* ------------------------------------------------------------------ rasterisation a la definition demandee */
+#ifdef __3DS__
+#define MAX_W 256
+#define MAX_H 192
+#else
 #define MAX_W 2688
 #define MAX_H 1152
+#endif
 #define STRIPS 48
 static u32 *color_buf;
 static float *z_buf;

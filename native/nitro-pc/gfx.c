@@ -550,7 +550,11 @@ void gfx_parallel(BandFn fn, void *arg) {
 }
 
 /* ------------------------------------------------------------------ assemblage */
+#ifdef __3DS__
+#define MAX_F 1
+#else
 #define MAX_F 4
+#endif
 static u32 raw[2][256 * 192];
 static u32 fine_a[2][256 * MAX_F * 192 * MAX_F], fine_b[2][256 * 2 * 192 * 2], raw_seen[2][256 * 192];
 static int fine_seen[2];
@@ -586,7 +590,13 @@ static void scale2x(const u32 *in, int w, int h, u32 *out) {
     gfx_parallel(scale2x_band, &sc);
 }
 
+#ifdef __3DS__
+#define FRAME_STRIDE 256 /* present.c : MAX_W */
+#define FRAME_ROWS 192   /* present.c : MAX_H */
+#else
 #define FRAME_STRIDE 2688 /* present.c : MAX_W */
+#define FRAME_ROWS 1152
+#endif
 typedef struct {
     const u32 *fine; /* 2D affinee, F fois 256x192 */
     int f, k, w, h, margin, with3d;
@@ -675,7 +685,7 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
         Eng probe = *e;
         probe.dispcnt = dispcnt;
         if (((dispcnt >> 16) & 3) == 2 && capture_shown(&probe)) {
-            if (!cap_out) cap_out = os_mem_alloc(0, FRAME_STRIDE * 1152 * 4); /* present.c : MAX_W x MAX_H */
+            if (!cap_out) cap_out = os_mem_alloc(0, FRAME_STRIDE * FRAME_ROWS * 4); /* present.c : MAX_W x MAX_H */
             cap_w = w, cap_h = h;
             for (int y = 0; y < h; y++) nds_copy(cap_out + y * w, out + y * FRAME_STRIDE, w * 4);
             cap_bank = (int)((dispcnt >> 18) & 3);
