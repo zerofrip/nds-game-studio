@@ -156,6 +156,7 @@ typedef struct {
     u32 bg_mask, obj_mask;
     const u8 **bgext;
     const u8 *objext;
+    struct Line *ln; /* line buffers of the band that draws */
 } Eng;
 
 #define NOPIX 0xFFFF
@@ -166,10 +167,12 @@ typedef struct {
 #define K_OVER 2u  /* `couleur` melangee par-dessus la 3D */
 #define PIXEL(color, kind, alpha) ((u32)(color) | ((kind) << 16) | ((u32)(alpha) << 20))
 
-static u16 line_bg[4][256];
-static u16 line_obj[256];
-static u8 obj_prio[256], obj_semi[256], obj_win[256];
-static u8 win_mask[256];
+/* the buffers of one line; each band of lines has its own (gfx_parallel) */
+typedef struct Line {
+    u16 bg[4][256];
+    u16 obj[256];
+    u8 prio[256], semi[256], win[256], mask[256];
+} Line;
 
 static inline u16 io16(const Eng *e, u32 r) { return *(const u16 *)(e->io + r); }
 static inline u16 pal16(const u8 *p, u32 i) { return *(const u16 *)(p + i * 2) & 0x7FFF; }
@@ -179,7 +182,7 @@ static inline u16 obj16(const Eng *e, u32 off) { return *(const u16 *)(e->vram_o
 static inline u8 obj8(const Eng *e, u32 off) { return e->vram_obj[off & e->obj_mask]; }
 
 static void bg_text(const Eng *e, int n, int y, u32 cnt) {
-    u16 *out = line_bg[n];
+    u16 *out = e->ln->bg[n];
     u32 hof = io16(e, 0x10 + n * 4) & 0x1FF, vof = io16(e, 0x12 + n * 4) & 0x1FF;
     u32 cb = ((cnt >> 2) & 15) * KB(16) + (e->main ? ((e->dispcnt >> 24) & 7) * KB(64) : 0);
     u32 sb = ((cnt >> 8) & 31) * KB(2) + (e->main ? ((e->dispcnt >> 27) & 7) * KB(64) : 0);
@@ -229,7 +232,7 @@ static void aff_line(const Eng *e, int n, int y, s32 *sx, s32 *sy, s32 *dx, s32 
 }
 
 static void bg_affine(const Eng *e, int n, int y, u32 cnt) {
-    u16 *out = line_bg[n];
+    u16 *out = e->ln->bg[n];
     u32 cb = ((cnt >> 2) & 15) * KB(16) + (e->main ? ((e->dispcnt >> 24) & 7) * KB(64) : 0);
     u32 sb = ((cnt >> 8) & 31) * KB(2) + (e->main ? ((e->dispcnt >> 27) & 7) * KB(64) : 0);
     u32 size = 128u << (cnt >> 14);
@@ -247,7 +250,7 @@ static void bg_affine(const Eng *e, int n, int y, u32 cnt) {
 }
 
 static void bg_extended(const Eng *e, int n, int y, u32 cnt) {
-    u16 *out = line_bg[n];
+    u16 *out = e->ln->bg[n];
     u32 base = ((cnt >> 8) & 31);
     int wrap = (cnt >> 13) & 1;
     s32 sx, sy, dx, dy;
@@ -291,10 +294,11 @@ static void bg_extended(const Eng *e, int n, int y, u32 cnt) {
 }
 
 static void render_objs(const Eng *e, int y) {
+    Line *L = e->ln;
     static const u8 sw[4][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}, {8, 8, 8, 8}};
     static const u8 sh[4][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}, {8, 8, 8, 8}};
     const u8 *oam = snap.oam + (e->main ? 0 : 0x400);
-    for (int x = 0; x < 256; x++) { line_obj[x] = NOPIX; obj_prio[x] = 4; obj_semi[x] = 0; obj_win[x] = 0; }
+    for (int x = 0; x < 256; x++) { L->obj[x] = NOPIX; L->prio[x] = 4; L->semi[x] = 0; L->win[x] = 0; }
     if (!(e->dispcnt & 0x1000)) return;
     int map1d = (e->dispcnt >> 4) & 1;
     u32 boundary = map1d ? 32u << ((e->dispcnt >> 20) & 3) : 32;
@@ -364,24 +368,25 @@ static void render_objs(const Eng *e, int y) {
                 if (!c) continue;
                 color = pal16(e->pal_obj, pal * 16 + c);
             }
-            if (mode == 2) { obj_win[sx] = 1; continue; }
-            if (prio <= obj_prio[sx] || line_obj[sx] == NOPIX) {
-                line_obj[sx] = color;
-                obj_prio[sx] = prio;
-                obj_semi[sx] = mode == 1;
+            if (mode == 2) { L->win[sx] = 1; continue; }
+            if (prio <= L->prio[sx] || L->obj[sx] == NOPIX) {
+                L->obj[sx] = color;
+                L->prio[sx] = prio;
+                L->semi[sx] = mode == 1;
             }
         }
     }
 }
 
 static void compute_windows(const Eng *e, int y) {
+    Line *L = e->ln;
     u32 d = e->dispcnt;
     u32 winin = io16(e, 0x48), winout = io16(e, 0x4A);
     int any = (d >> 13) & 7;
-    for (int x = 0; x < 256; x++) win_mask[x] = any ? (u8)(winout & 0x3F) : 0x3F;
+    for (int x = 0; x < 256; x++) L->mask[x] = any ? (u8)(winout & 0x3F) : 0x3F;
     if (!any) return;
     if ((d >> 15) & 1)
-        for (int x = 0; x < 256; x++) if (obj_win[x]) win_mask[x] = (u8)((winout >> 8) & 0x3F);
+        for (int x = 0; x < 256; x++) if (L->win[x]) L->mask[x] = (u8)((winout >> 8) & 0x3F);
     for (int w = 1; w >= 0; w--) {
         if (!((d >> (13 + w)) & 1)) continue;
         u32 hreg = io16(e, 0x40 + w * 2), vreg = io16(e, 0x44 + w * 2);
@@ -391,7 +396,7 @@ static void compute_windows(const Eng *e, int y) {
         u32 m = (winin >> (w * 8)) & 0x3F;
         for (int x = 0; x < 256; x++) {
             int inside = x1 <= x2 ? (x >= x1 && x < x2) : (x >= x1 || x < x2);
-            if (inside) win_mask[x] = (u8)m;
+            if (inside) L->mask[x] = (u8)m;
         }
     }
 }
@@ -427,6 +432,91 @@ static int capture_shown(const Eng *e) {
     return cap >> 24 & 1 ? 1 : 2;
 }
 
+typedef struct { Eng e; u32 *screen; } Band;
+static Line band_lines[8]; /* one per band: MAX_THREADS below */
+
+/* lines y0..y1-1 of an engine in the 2D modes */
+static void lines(const Eng *e, u32 *screen, int y0, int y1) {
+    Line *L = e->ln;
+    u32 mode = e->dispcnt & 7;
+    u16 backdrop = pal16(e->pal_bg, 0);
+    u32 bldcnt = io16(e, 0x50), bldalpha = io16(e, 0x52), bldy = io16(e, 0x54) & 31;
+    u32 eva = bldalpha & 31, evb = (bldalpha >> 8) & 31;
+    if (eva > 16) eva = 16;
+    if (evb > 16) evb = 16;
+    if (bldy > 16) bldy = 16;
+    u32 bm = (bldcnt >> 6) & 3;
+    int f3d = e->main && (e->dispcnt & 8) && (e->dispcnt & 0x100);
+    for (int y = y0; y < y1; y++) {
+        u32 cnts[4], prio[4];
+        int on[4];
+        for (int n = 0; n < 4; n++) {
+            cnts[n] = io16(e, 8 + n * 2);
+            prio[n] = cnts[n] & 3;
+            on[n] = (e->dispcnt >> (8 + n)) & 1;
+            if (!on[n]) continue;
+            if (n == 0 && f3d) {
+                for (int x = 0; x < 256; x++) L->bg[0][x] = PIX3D;
+                continue;
+            }
+            int kind = 0; /* texte */
+            if (n == 2) kind = mode == 2 || mode == 4 ? 1 : mode == 5 ? 2 : 0;
+            if (n == 3) kind = mode == 1 || mode == 2 ? 1 : mode >= 3 ? 2 : 0;
+            if (mode == 6) kind = n == 2 ? 2 : 0;
+            if (kind == 0) bg_text(e, n, y, cnts[n]);
+            else if (kind == 1) bg_affine(e, n, y, cnts[n]);
+            else bg_extended(e, n, y, cnts[n]);
+        }
+        render_objs(e, y);
+        compute_windows(e, y);
+        u32 *out = screen + y * 256;
+        for (int x = 0; x < 256; x++) {
+            /* les deux couches du dessus, pour le melange */
+            u16 c1 = backdrop, c2 = backdrop;
+            int l1 = 5, l2 = 5;
+            u32 mask = L->mask[x];
+            int found = 0;
+            for (u32 p = 0; p < 4 && found < 2; p++) {
+                if (L->obj[x] != NOPIX && L->prio[x] == p && (mask & 16)) {
+                    if (found == 0) { c1 = L->obj[x]; l1 = 4; } else { c2 = L->obj[x]; l2 = 4; }
+                    found++;
+                    if (found == 2) break;
+                }
+                for (int n = 0; n < 4 && found < 2; n++) {
+                    if (!on[n] || prio[n] != p || !(mask & (1u << n)) || L->bg[n][x] == NOPIX) continue;
+                    if (found == 0) { c1 = L->bg[n][x]; l1 = n; } else { c2 = L->bg[n][x]; l2 = n; }
+                    found++;
+                }
+            }
+            if (c1 == PIX3D) {
+                /* la 3D devant : sa transparence laisse voir la couche suivante */
+                out[x] = PIXEL(c2 == PIX3D ? backdrop : c2, K_3D, 0);
+                continue;
+            }
+            int semi = l1 == 4 && L->semi[x];
+            int blends = (semi || ((mask & 32) && ((bldcnt >> l1) & 1) && bm == 1)) && ((bldcnt >> (8 + l2)) & 1);
+            if (c2 == PIX3D && blends) {
+                out[x] = PIXEL(c1, K_OVER, eva);
+                continue;
+            }
+            u16 col = c1;
+            if (blends) col = blend15(c1, c2, eva, evb);
+            else if ((mask & 32) && ((bldcnt >> l1) & 1)) {
+                if (bm == 2) col = lighten(c1, bldy);
+                else if (bm == 3) col = darken(c1, bldy);
+            }
+            out[x] = PIXEL(col, K_SOLID, 0);
+        }
+    }
+}
+
+static void lines_band(void *arg, int band, int bands) {
+    const Band *b = arg;
+    Eng e = b->e;
+    e.ln = &band_lines[band];
+    lines(&e, b->screen, 192 * band / bands, 192 * (band + 1) / bands);
+}
+
 /* Les 256x192 pixels d'un moteur ; renvoie s'il montre la 3D */
 static int render_engine(const Eng *base, u32 *screen) {
     Eng e = *base;
@@ -448,77 +538,9 @@ static int render_engine(const Eng *base, u32 *screen) {
         const u16 *src = (const u16 *)snap.lcdc[(e.dispcnt >> 18) & 3];
         for (int i = 0; i < 256 * 192; i++) screen[i] = PIXEL(src[i] & 0x7FFF, K_SOLID, 0);
     } else {
-        u32 mode = e.dispcnt & 7;
-        u16 backdrop = pal16(e.pal_bg, 0);
-        u32 bldcnt = io16(&e, 0x50), bldalpha = io16(&e, 0x52), bldy = io16(&e, 0x54) & 31;
-        u32 eva = bldalpha & 31, evb = (bldalpha >> 8) & 31;
-        if (eva > 16) eva = 16;
-        if (evb > 16) evb = 16;
-        if (bldy > 16) bldy = 16;
-        u32 bm = (bldcnt >> 6) & 3;
-        int f3d = e.main && (e.dispcnt & 8) && (e.dispcnt & 0x100);
-        with3d = f3d;
-        for (int y = 0; y < 192; y++) {
-            u32 cnts[4], prio[4];
-            int on[4];
-            for (int n = 0; n < 4; n++) {
-                cnts[n] = io16(&e, 8 + n * 2);
-                prio[n] = cnts[n] & 3;
-                on[n] = (e.dispcnt >> (8 + n)) & 1;
-                if (!on[n]) continue;
-                if (n == 0 && f3d) {
-                    for (int x = 0; x < 256; x++) line_bg[0][x] = PIX3D;
-                    continue;
-                }
-                int kind = 0; /* texte */
-                if (n == 2) kind = mode == 2 || mode == 4 ? 1 : mode == 5 ? 2 : 0;
-                if (n == 3) kind = mode == 1 || mode == 2 ? 1 : mode >= 3 ? 2 : 0;
-                if (mode == 6) kind = n == 2 ? 2 : 0;
-                if (kind == 0) bg_text(&e, n, y, cnts[n]);
-                else if (kind == 1) bg_affine(&e, n, y, cnts[n]);
-                else bg_extended(&e, n, y, cnts[n]);
-            }
-            render_objs(&e, y);
-            compute_windows(&e, y);
-            u32 *out = screen + y * 256;
-            for (int x = 0; x < 256; x++) {
-                /* les deux couches du dessus, pour le melange */
-                u16 c1 = backdrop, c2 = backdrop;
-                int l1 = 5, l2 = 5;
-                u32 mask = win_mask[x];
-                int found = 0;
-                for (u32 p = 0; p < 4 && found < 2; p++) {
-                    if (line_obj[x] != NOPIX && obj_prio[x] == p && (mask & 16)) {
-                        if (found == 0) { c1 = line_obj[x]; l1 = 4; } else { c2 = line_obj[x]; l2 = 4; }
-                        found++;
-                        if (found == 2) break;
-                    }
-                    for (int n = 0; n < 4 && found < 2; n++) {
-                        if (!on[n] || prio[n] != p || !(mask & (1u << n)) || line_bg[n][x] == NOPIX) continue;
-                        if (found == 0) { c1 = line_bg[n][x]; l1 = n; } else { c2 = line_bg[n][x]; l2 = n; }
-                        found++;
-                    }
-                }
-                if (c1 == PIX3D) {
-                    /* la 3D devant : sa transparence laisse voir la couche suivante */
-                    out[x] = PIXEL(c2 == PIX3D ? backdrop : c2, K_3D, 0);
-                    continue;
-                }
-                int semi = l1 == 4 && obj_semi[x];
-                int blends = (semi || ((mask & 32) && ((bldcnt >> l1) & 1) && bm == 1)) && ((bldcnt >> (8 + l2)) & 1);
-                if (c2 == PIX3D && blends) {
-                    out[x] = PIXEL(c1, K_OVER, eva);
-                    continue;
-                }
-                u16 col = c1;
-                if (blends) col = blend15(c1, c2, eva, evb);
-                else if ((mask & 32) && ((bldcnt >> l1) & 1)) {
-                    if (bm == 2) col = lighten(c1, bldy);
-                    else if (bm == 3) col = darken(c1, bldy);
-                }
-                out[x] = PIXEL(col, K_SOLID, 0);
-            }
-        }
+        with3d = e.main && (e.dispcnt & 8) && (e.dispcnt & 0x100);
+        Band b = {e, screen};
+        gfx_parallel(lines_band, &b);
     }
     return with3d;
 }
@@ -648,6 +670,11 @@ static void compose_band(void *arg, int band, int bands) {
     }
 }
 
+/* --profile N : every N drawn frames, the average time of each drawing stage (microseconds) */
+static s64 prof_t[6];
+static u32 prof_n, prof_every;
+static inline void prof_mark(int i, s64 *t) { s64 now = os_time_now(); prof_t[i] += now - *t; *t = now; }
+
 /* nds_capture_3d : derniere image capturee (a la resolution du PC), remontree tant que la banque affichee n'en recoit pas d'autre */
 static u32 *cap_out;
 static int cap_bank = -1, cap_w, cap_h;
@@ -663,7 +690,9 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
             return;
         }
     }
+    s64 pe = os_time_now();
     int with3d = render_engine(e, raw[index]);
+    prof_t[4 + index] += os_time_now() - pe;
     /* affinage : deux fois tant que c'est utile ; refait seulement si l'ecran a change */
     int f = k >= 3 ? 4 : k >= 2 ? 2 : 1;
     const u32 *fine = f == 4 ? fine_a[index] : f == 2 ? fine_b[index] : raw[index];
@@ -705,7 +734,14 @@ static void render_thread(void *arg) {
     }
 }
 
+
 static void render_once(void) {
+    if (!prof_every) {
+        const char *v = 0;
+        if (nds_arg("--profile", &v) && v) while (*v >= '0' && *v <= '9') prof_every = prof_every * 10 + *v++ - '0';
+        if (!prof_every) prof_every = 0xFFFFFFFFu;
+    }
+    s64 pt = os_time_now();
     {
         int k, ds_width;
         present_config(&k, &ds_width);
@@ -713,6 +749,7 @@ static void render_once(void) {
         int margin = (w - 256 * k) / 2;
         present_back(&back_top, &back_bottom);
         const u32 *color3d = gx_render(w, h, k, margin);
+        prof_mark(0, &pt);
         static const u8 *ext_a[4], *ext_b[4];
         for (int i = 0; i < 4; i++) {
             ext_a[i] = snap.has_bgext_a[i] ? snap.bgext_a[i] : 0;
@@ -723,8 +760,19 @@ static void render_once(void) {
         u32 pow = *(const u16 *)(snap.io + 0x304);
         u32 *sa = (pow >> 15) ? back_top : back_bottom, *sb = (pow >> 15) ? back_bottom : back_top;
         engine_output(&a, 0, k, w, h, margin, sa, color3d);
+        prof_mark(1, &pt);
         engine_output(&b, 1, k, w, h, margin, sb, color3d);
+        prof_mark(2, &pt);
         present_flip(w, h, snap.frame);
+        prof_mark(3, &pt);
+        if (++prof_n >= prof_every) {
+            s64 us = os_time_freq() / 1000000;
+            nds_log("profile: 3D %d us, engine A %d us, engine B %d us, flip %d us, 2D lines A %d us B %d us (%u frames)", (int)(prof_t[0] / us / prof_n),
+                    (int)(prof_t[1] / us / prof_n), (int)(prof_t[2] / us / prof_n), (int)(prof_t[3] / us / prof_n),
+                    (int)(prof_t[4] / us / prof_n), (int)(prof_t[5] / us / prof_n), prof_n);
+            for (int i = 0; i < 6; i++) prof_t[i] = 0;
+            prof_n = 0;
+        }
         worker_busy = 0;
     }
 }
