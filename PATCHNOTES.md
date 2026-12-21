@@ -23,6 +23,13 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   4 apart from today's numbers). Before, its SHARED_WORK command was not recognised, the replies to its command lists
   never came and the game stopped for good once 8 lists were waiting, at the title screen. The PC build likely had
   the same stop (it had only been run without input).
+- Super Mario 64 DS (ASMP): a new game no longer stops after the file select. The game's interrupt handler re-enables
+  interrupts and, still inside it, waits for the previous 3D command DMA to end (0x0205a358, a flag cleared by the DMA
+  interrupt). The runtime did not nest interrupts, so the flag never cleared. A hook at 0x0205a358 and the value
+  `nds_irq_nest` (the flag's address) deliver the waiting interrupts there, until the flag is 0. Checked on a New 3DS:
+  the opening plays and Yoshi can be moved.
+- Runtime, 3DS GPU (e37ac8e): textures were sampled upside down in t, which swapped and flipped the Super Mario 64 DS
+  title and file select labels; the rows are now uploaded bottom first.
 - CI du SDK des mods : le modèle se compile de nouveau sous Windows. Le runner Windows de GitHub n'a plus
   `unzip` ; l'archive du SDK s'ouvre avec Python. Rien ne change pour les créateurs de mods.
 

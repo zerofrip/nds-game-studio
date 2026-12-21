@@ -4516,7 +4516,8 @@
    "nds_old_sdk": "1",
    "nds_tp_validity": "1",
    "nds_gxfifo_irq": "1",
-   "nds_snd_launch_ids": "1"
+   "nds_snd_launch_ids": "1",
+   "nds_irq_nest": "0x020a6460"
   },
   "names": {
    "0x01ffa9dc": "_ll_udiv",
@@ -4557,6 +4558,7 @@
   },
   "overlays": "multi",
   "hooks": {
+   "0x0205a358": "nds_hook_spin",
    "0x0205ff08": "nds_hook_spin"
   }
  },

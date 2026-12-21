@@ -235,6 +235,8 @@ void net_irq(void);
 
 /* Accroche : le jeu attend ici en boucle qu'une interruption change une variable. Sur la console l'interruption arrive d'elle-meme ; ici elle
  * n'arrive que si le code touche un registre, il faut donc lui laisser la place. */
+extern const u32 nds_irq_nest;
+static void irq_nested(void);
 void nds_hook_spin(u32 r0) {
     static int spin_log = -1; /* essais : --spin-log ecrit l'etat des interruptions tous les 2^20 passages */
     static u32 spins;
@@ -242,6 +244,36 @@ void nds_hook_spin(u32 r0) {
     if (spin_log && !(++spins & 0xFFFFF)) nds_log("attente : cpsr=%x ime=%x ie=%x if=%x in_irq=%u", nds_cpsr, REG32(IO + 0x208), REG32(IO + 0x210), if_state, in_irq);
     io_poll();
     if (!in_irq && !(nds_cpsr & 0x80)) irq_deliver();
+    else if (in_irq && nds_irq_nest && !(nds_cpsr & 0x80)) irq_nested();
+}
+
+/* nds_irq_nest (Super Mario 64 DS): the address of a word that the game's interrupt handler, after re-enabling
+ * interrupts (system mode, I clear), waits on at a hook (0x0205a358: the 3D command DMA still running, cleared at its last
+ * chunk by the DMA interrupt). The console nests those interrupts; here they are delivered at the hook, one source per
+ * call of the handler, on the stack below the interrupted handler's frames, until the word is 0 (at most 4096 times).
+ * Waking threads and switching them stay with the outermost delivery. */
+static void irq_nested(void) {
+    volatile u32 *wait = (volatile u32 *)DS(nds_irq_nest);
+    OPEN();
+    for (int k = 0; k < 4096 && *wait && (REG32(IO + 0x208) & 1); k++) {
+        io_poll();
+        u32 handler = *(u32 *)DS(nds_dtcm_base() + 0x3FFCu);
+        if (!handler) break;
+        if (!(REG32(IO + 0x210) & if_state)) continue; /* nothing yet: poll again */
+        Fn vec = (Fn)nds_call_target(handler);
+        u32 saved = nds_cpsr;
+        nds_cpsr |= 0x80;
+        REG32(IO + 0x214) = if_state;
+        CLOSE();
+        u32 saved_sp = nds_sp, saved_lr = nds_lr;
+        nds_sp = (nds_sp - 0x100u) & ~7u;
+        vec(0, 0, 0, 0);
+        nds_sp = saved_sp;
+        nds_lr = saved_lr;
+        OPEN();
+        nds_cpsr = saved;
+    }
+    CLOSE();
 }
 
 void irq_deliver(void) {
