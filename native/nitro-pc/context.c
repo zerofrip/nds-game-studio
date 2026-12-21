@@ -4,6 +4,7 @@
  *   x86_64 (System V)     : rbx, rbp, r12-r15, rsp, rip
  *   x86_64 (Windows)      : les memes, plus rdi, rsi et xmm6-xmm15
  *   arm64 (ABI d'Apple)   : x19-x29, x30 (lr), sp, d8-d15 ; x18 est reserve au systeme, on n'y touche pas
+ *   arm (AAPCS, 3DS)      : r4-r11, lr, sp, d8-d15 (nds2cia)
  * Sans en-tete systeme : le test sans rom (native/tests) compile ce fichier tel quel. */
 #include "nitro.h"
 
@@ -54,8 +55,20 @@ typedef struct {
 #define SLOT_PC 24
 _Static_assert(__builtin_offsetof(Slot, x) == 32 && __builtin_offsetof(Slot, d) == 120 && sizeof(Slot) == 184,
                "decalages du Slot arm64");
+#elif defined(__arm__)
+/* nds2cia: 32-bit ARM (AAPCS with VFP, 3DS ARM11): callee-saved r4-r11, d8-d15, sp and lr */
+typedef struct {
+    u32 ctx, cpsr, func, fresh;
+    uptr sp, pc;   /* pc: lr at the call of OS_SaveContext */
+    uptr r[8];     /* r4..r11 */
+    u64 d[8];      /* d8..d15 */
+} Slot;
+#define SLOT_SP 16
+#define SLOT_PC 20
+_Static_assert(__builtin_offsetof(Slot, r) == 24 && __builtin_offsetof(Slot, d) == 56 && sizeof(Slot) == 120,
+               "offsets of the ARM Slot");
 #else
-#error "nitro-pc : architecture sans fils verts (i386, x86_64, arm64)"
+#error "nitro-pc : architecture sans fils verts (i386, x86_64, arm64, arm)"
 #endif
 _Static_assert(__builtin_offsetof(Slot, sp) == SLOT_SP && __builtin_offsetof(Slot, pc) == SLOT_PC, "decalages du Slot");
 
@@ -182,6 +195,26 @@ __asm__(
     "  mov x0, x19\n  blr x20\n  brk #1\n"
     FUNC(nds_run_on_stack)
     "  mov sp, x0\n  mov x29, #0\n  mov x30, #0\n  blr x1\n  brk #1\n");
+#elif defined(__arm__)
+/* nds2cia: the call to nds_save_slot keeps sp 8-byte aligned (push of two registers) and preserves r4-r11 and d8-d15,
+ * so they are stored after it; sp is the caller's sp once r0/lr are popped */
+__asm__(
+    ".text\n.arm\n"
+    FUNC(OS_SaveContext)
+    FUNC(nds_eh_save)
+    "  push {r0, lr}\n  bl " SYM(nds_save_slot) "\n  pop {r1, lr}\n"
+    "  str sp, [r0, #16]\n  str lr, [r0, #20]\n"
+    "  add r1, r0, #24\n  stmia r1, {r4-r11}\n  add r1, r0, #56\n  vstmia r1, {d8-d15}\n"
+    "  mov r0, #0\n  bx lr\n"
+    FUNC(OS_LoadContext)
+    "  bl " SYM(nds_load_slot) "\n"
+    "  ldr sp, [r0, #16]\n  ldr lr, [r0, #20]\n"
+    "  add r1, r0, #24\n  ldmia r1, {r4-r11}\n  add r1, r0, #56\n  vldmia r1, {d8-d15}\n"
+    "  mov r0, #1\n  bx lr\n"
+    FUNC(nds_ctx_start)
+    "  mov r0, r4\n  blx r5\n  udf #1\n"
+    FUNC(nds_run_on_stack)
+    "  mov sp, r0\n  mov r11, #0\n  mov lr, #0\n  blx r1\n  udf #1\n");
 #endif
 
 void nds_ctx_start(void);
@@ -223,6 +256,11 @@ void nds_ctx_init(u32 ctx, u8 *stack, u32 size, void (*entry)(u32), u32 func) {
     s->pc = (uptr)nds_ctx_start;
     s->rbx = ctx;
     s->r12 = (uptr)entry;
+#elif defined(__arm__)
+    s->sp = (uptr)top;
+    s->pc = (uptr)nds_ctx_start;
+    s->r[0] = ctx;          /* r4 */
+    s->r[1] = (uptr)entry;  /* r5 */
 #else
     s->sp = (uptr)top;
     s->pc = (uptr)nds_ctx_start;
