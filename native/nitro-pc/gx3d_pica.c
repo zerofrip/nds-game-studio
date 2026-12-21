@@ -100,6 +100,7 @@ static C3D_Tex *tex_get(const unsigned int *src, int w, int h) {
         e->h = (u16)h;
         return &e->tex;
     }
+    texc_full = tex_dirty = 1; /* every slot taken: the cache restarts at the next frame */
     return 0;
 }
 
