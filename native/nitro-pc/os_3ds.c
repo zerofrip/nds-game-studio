@@ -11,6 +11,7 @@
  * frames to the two screens and sends the 3DS buttons and the touch screen as 16-byte packets (present.c input_thread).
  *
  * Arguments: sdmc:/nds2cia/args.txt, one argument per line; the first is the ROM. Log: sdmc:/nds2cia/log.txt. */
+#ifdef __3DS__ /* native_build.py compiles every common source on the PC: nothing there */
 #include <3ds.h>
 #include <malloc.h>
 #include <stdio.h>
@@ -439,3 +440,6 @@ void os_audio_submit(OsAudio *a) {
     ndspChnWaveBufAdd(0, w);
     a->cur = (a->cur + 1) % BUFFERS;
 }
+#else
+typedef int os_3ds_unused; /* the PC builds */
+#endif
