@@ -7,6 +7,9 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 
 ### Changements
 
+- Runtime, 3DS port (work in progress, `3ds` branch): the runtime builds for the Nintendo 3DS with devkitARM
+  (`os_3ds.c`, a 32-bit ARM context switch, a smaller memory profile under `__3DS__`). Super Mario 64 DS reaches its
+  title screen on a New 3DS. Nothing changes on Windows or macOS.
 - CI du SDK des mods : le modèle se compile de nouveau sous Windows. Le runner Windows de GitHub n'a plus
   `unzip` ; l'archive du SDK s'ouvre avec Python. Rien ne change pour les créateurs de mods.
 

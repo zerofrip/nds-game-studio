@@ -144,8 +144,10 @@ static int audio_open;
 static volatile int launcher_stop, exiting;
 void os_exit(u32 code) {
     /* one caller only: a second one (another thread failing meanwhile) waits for the process to end */
-    if (__atomic_exchange_n(&exiting, 1, __ATOMIC_SEQ_CST))
+    if (__atomic_exchange_n(&exiting, 1, __ATOMIC_SEQ_CST)) {
+        if (launcher && threadGetCurrent() == launcher) threadExit(0); /* the winner joins this thread: it must end */
         for (;;) svcSleepThread(1000000000);
+    }
     /* the launcher thread reads HID and writes the framebuffers: it stops for good before they are closed */
     launcher_stop = 1;
     if (launcher && threadGetCurrent() != launcher) threadJoin(launcher, U64_MAX);
