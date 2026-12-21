@@ -44,6 +44,8 @@ extern uint32_t __ctru_heap_size;
 
 /* ------------------------------------------------------------------ launcher thread (frames out, keys in) */
 static void launcher_thread(void *arg);
+static Thread launcher;
+static LightEvent in_event; /* input packets waiting for present.c's input thread */
 
 void nds_start(void);
 int main(void) {
@@ -56,7 +58,10 @@ int main(void) {
     svcDuplicateHandle(&proc, CUR_PROCESS_HANDLE);
     if (log_file) fprintf(log_file, "nds2cia: heap %lu KB, linear heap %lu KB, application memory %lu KB\n",
                           __ctru_heap_size >> 10, __ctru_linear_heap_size >> 10, osGetMemRegionSize(MEMREGION_APPLICATION) >> 10);
-    os_thread_start(launcher_thread, 0, 0x8000);
+    LightEvent_Init(&in_event, RESET_ONESHOT);
+    int32_t prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    launcher = threadCreate(launcher_thread, 0, 0x8000, prio - 1, 0, true); /* above the game, on its core: VBlank-paced */
     nds_start();
     return 3;
 }
@@ -134,7 +139,13 @@ int os_file_save(const char *path, const void *data, u32 size) {
 
 /* ------------------------------------------------------------------ process */
 static int audio_open;
+static volatile int launcher_stop, launcher_stopped;
 void os_exit(u32 code) {
+    /* the launcher thread reads HID and writes the framebuffers: it must stop before libctru closes them */
+    if (launcher && threadGetCurrent() != launcher) {
+        launcher_stop = 1;
+        for (int i = 0; i < 100 && !launcher_stopped; i++) svcSleepThread(1000000);
+    }
     if (log_file) { fprintf(log_file, "exit %u\n", (unsigned)code); fclose(log_file); log_file = 0; }
     /* back to the Homebrew Launcher through libctru's exit (services closed); the DSP is released first */
     if (audio_open) ndspExit();
@@ -151,7 +162,6 @@ void os_stderr_write(const void *buf, u32 size) {
 /* standard input: the packets of the launcher thread */
 static u8 in_buf[256];
 static volatile u32 in_head, in_tail;
-static LightEvent in_event;
 
 u32 os_stdin_read(void *buf, u32 max) {
     while (in_head == in_tail) LightEvent_Wait(&in_event);
@@ -279,11 +289,12 @@ static void blit(const u32 *src, u8 *fb, int fb_w, int fb_h) {
 }
 
 static void launcher_thread(void *arg) {
-    LightEvent_Init(&in_event, RESET_ONESHOT);
-    u32 last_seq = 0;
+    u32 last_seq = 0, shown = 0;
+    u64 since = svcGetSystemTick();
     u16 last[8] = {0xFFFF};
-    for (;;) {
+    while (!launcher_stop) {
         gspWaitForVBlank();
+        if (launcher_stop) break;
         hidScanInput();
         u32 held = hidKeysHeld();
         if ((held & (KEY_START | KEY_SELECT | KEY_L | KEY_R)) == (KEY_START | KEY_SELECT | KEY_L | KEY_R)) os_exit(0);
@@ -318,7 +329,19 @@ static void launcher_thread(void *arg) {
         blit(frames + (set * 2 + 0) * FRAME_W * FRAME_H, gfxGetFramebuffer(GFX_TOP, GFX_LEFT, 0, 0), 400, 240);
         blit(frames + (set * 2 + 1) * FRAME_W * FRAME_H, gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, 0, 0), 320, 240);
         gfxFlushBuffers();
+        gfxSwapBuffers(); /* single-buffered: presents the framebuffers (needed at least once after gfxInit) */
+        shown++;
+        u64 now = svcGetSystemTick();
+        if (now - since >= 5ull * SYSCLOCK_ARM11) {
+            char line[80];
+            int n = snprintf(line, sizeof line, "nds2cia: %lu frames shown in %.1f s\n", (unsigned long)shown,
+                             (double)(now - since) / SYSCLOCK_ARM11);
+            os_stderr_write(line, n);
+            shown = 0;
+            since = now;
+        }
     }
+    launcher_stopped = 1;
 }
 
 /* ------------------------------------------------------------------ network (none) */
@@ -347,7 +370,13 @@ static struct OsAudio audio;
 OsAudio *os_audio_open(u32 rate, u32 frames) {
     OsAudio *a = &audio;
     if (a->data || !frames) return 0;
-    if (R_FAILED(ndspInit())) return 0;
+    Result r = ndspInit();
+    if (R_FAILED(r)) {
+        char line[64];
+        int n = snprintf(line, sizeof line, "nds2cia: ndspInit failed %08lx\n", (unsigned long)r);
+        os_stderr_write(line, n);
+        return 0;
+    }
     audio_open = 1;
     a->data = linearAlloc(BUFFERS * frames * 4);
     if (!a->data) { ndspExit(); return 0; }
