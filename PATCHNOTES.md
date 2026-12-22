@@ -52,6 +52,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `nds_capture_blend` (IREO only, with `nds_capture_3d`) draws it on the PC-resolution image: the new image times
   EVA plus the previous one times EVB. A capture asked on a frame the runtime does not draw goes to the next drawn
   one (the game asks every few frames, about every other frame is drawn). Before, the bank's raw content showed.
+- Pokemon Black 2 (IREO): the clock is read. Its RTC functions (TwlSDK, Thumb) were translated as they are and asked
+  the ARM7 through PXI, which the runtime only acknowledges: the game read 0/0/2000 00:00 (always night). They are
+  now named in `names` (`RTC_Init`, `RTC_GetDate`, `RTC_GetTime`, `RTC_GetDateTime`, `RTC_GetDateTimeAsync`), so the
+  runtime's versions answer with the host's local time, as for the other games. The save screen shows the date and
+  time of the 3DS.
 - 3DS: the save file (`--save`) is written once the game has not written its save for a second, and at exit,
   instead of at every write: writing the whole 1 MB file to the SD card takes a good part of a second, and Pokemon
   Black 2 writes its save a page at a time (on NEW GAME it ran at 2 frames per second for minutes). The PC writes at

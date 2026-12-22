@@ -5652,6 +5652,11 @@
   },
   "overlays": "multi",
   "names": {
+   "0x0207cb88": "RTC_Init",
+   "0x0207cc10": "RTC_GetDate",
+   "0x0207cc80": "RTC_GetTime",
+   "0x0207cca4": "RTC_GetDateTimeAsync",
+   "0x0207ccf4": "RTC_GetDateTime",
    "0x0200413a": "GetCRC16",
    "0x02004190": "CpuSet",
    "0x020042e4": "Div",
