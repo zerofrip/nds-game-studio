@@ -39,8 +39,9 @@ static FILE *log_file;
 static unsigned long big_failed; /* bytes of BIG buffers that could not be allocated (big_alloc_all) */
 static void big_alloc_all(void);
 static unsigned long big_linear, big_heap; /* bytes of BIG buffers in the linear heap and in the heap, for the log */
-static FILE *rom_file; /* ROM read on demand (os_rom_open) */
+static Handle rom_handle; /* ROM read on demand (os_rom_open), through rom_cache */
 static char rom_path[256];
+static u32 rom_size;
 static LightLock rom_lock; /* the game thread and the card interrupt path */
 static LightLock log_lock; /* os_stderr_write runs on every thread; os_exit closes the file */
 static Handle proc;
@@ -229,21 +230,63 @@ u32 os_rom_open(const char *path) {
     struct stat st;
     if (stat(path, &st) || st.st_size <= 0 || (unsigned long long)st.st_size > 0xFFFFFFFFull) return 0;
     snprintf(rom_path, sizeof rom_path, "%s", path);
+    rom_size = (u32)st.st_size;
     return (u32)st.st_size;
+}
+
+/* The reads go through a cache of ROM_BLOCKS blocks of ROM_BLOCK bytes (least recently used one replaced), read with
+ * FSFILE_Read at an offset: through stdio every seek dropped the buffer and refilled 64 KB, about 13 ms for each of the
+ * 0x200-byte reads of Pokemon Black 2's title music; its stream thread then took nearly all the game's time and the
+ * main loop, which runs the fade-in, hardly ran (black title screen). Reads of a block or more go straight to dst. */
+#define ROM_BLOCK 0x8000u
+#define ROM_BLOCKS 16
+static u8 *rom_cache;
+static u32 rom_tag[ROM_BLOCKS], rom_used[ROM_BLOCKS], rom_clock; /* tag: block number + 1, 0 = empty */
+
+static void rom_file_read(void *dst, u32 pos, u32 size) {
+    uint32_t got = 0;
+    Result r = FSFILE_Read(rom_handle, &got, pos, dst, size);
+    if (R_FAILED(r) || got != size) nds_fatal("lecture de la rom impossible : %x + %x (%x lus, %x)", pos, size, (u32)got, (u32)r);
 }
 
 void os_rom_read(void *dst, u32 pos, u32 size) {
     GAME_AT("os_rom_read");
     LightLock_Lock(&rom_lock);
-    if (!rom_file) {
-        rom_file = fopen(rom_path, "rb");
-        if (!rom_file) nds_fatal("rom introuvable : %s", rom_path);
-        setvbuf(rom_file, 0, _IOFBF, 0x10000); /* the game's small reads (FAT, headers) come from the buffer */
+    if (!rom_handle) {
+        const char *rel = strncmp(rom_path, "sdmc:", 5) ? 0 : rom_path + 5;
+        if (!rel || R_FAILED(FSUSER_OpenFileDirectly(&rom_handle, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, rel),
+                                                     FS_OPEN_READ, 0)))
+            nds_fatal("rom introuvable : %s", rom_path);
+        rom_cache = memalign(0x1000, ROM_BLOCK * ROM_BLOCKS);
+        if (!rom_cache) nds_fatal("memoire insuffisante pour le cache de la rom");
     }
-    u32 got = 0;
-    if (!fseek(rom_file, (long)pos, SEEK_SET)) got = fread(dst, 1, size, rom_file);
+    if ((u64)pos + size > rom_size) nds_fatal("lecture hors de la rom : %x + %x", pos, size);
+    u8 *out = dst;
+    if (size >= ROM_BLOCK) {
+        rom_file_read(out, pos, size);
+        size = 0;
+    }
+    while (size) {
+        u32 blk = pos / ROM_BLOCK, at = pos % ROM_BLOCK, n = ROM_BLOCK - at < size ? ROM_BLOCK - at : size;
+        int slot = -1, old = 0;
+        for (int i = 0; i < ROM_BLOCKS && slot < 0; i++) {
+            if (rom_tag[i] == blk + 1) slot = i;
+            else if (rom_used[i] < rom_used[old]) old = i;
+        }
+        if (slot < 0) {
+            slot = old;
+            u32 start = blk * ROM_BLOCK, len = rom_size - start < ROM_BLOCK ? rom_size - start : ROM_BLOCK;
+            rom_tag[slot] = 0;
+            rom_file_read(rom_cache + slot * ROM_BLOCK, start, len);
+            rom_tag[slot] = blk + 1;
+        }
+        rom_used[slot] = ++rom_clock;
+        memcpy(out, rom_cache + slot * ROM_BLOCK + at, n);
+        out += n;
+        pos += n;
+        size -= n;
+    }
     LightLock_Unlock(&rom_lock);
-    if (got != size) nds_fatal("lecture de la rom impossible : %x + %x (%x lus)", pos, size, got);
     GAME_AT("game code");
 }
 
