@@ -1198,6 +1198,7 @@ const u32 *gx_render(int w, int h, int k, int margin) {
         z_buf = os_mem_alloc(0, MAX_W * MAX_H * 4);
         id_buf = os_mem_alloc(0, MAX_W * MAX_H);
         tex_arena = os_mem_alloc(0, TEX_ARENA * 4);
+        if (!color_buf || !z_buf || !id_buf || !tex_arena) nds_fatal("memoire insuffisante pour la 3D");
     }
     static int calls_since, last_gap, final_pending;
     int interp = interp_on();

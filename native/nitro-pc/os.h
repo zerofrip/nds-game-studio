@@ -36,8 +36,8 @@ int os_file_write(OsFile f, const void *data, u32 size);
 void os_file_close(OsFile f);
 
 #ifdef __3DS__
-/* Zeroed heap memory for BIG (nitro.h), called before main; a failure is reported by main. */
-void *os_big_alloc(u32 size);
+/* BIG (nitro.h): constructors register *p, main allocates it zeroed before the game starts (or reports the failure). */
+void os_big_register(void **p, u32 size);
 /* ROM too big for memory (core.c load_file): opens the file and returns its size (0: not found); os_rom_read reads from it. */
 u32 os_rom_open(const char *path);
 void os_rom_read(void *dst, u32 pos, u32 size);

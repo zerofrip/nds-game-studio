@@ -36,7 +36,9 @@
 #define ARGS_PATH "sdmc:/nds2cia/args.txt"
 
 static FILE *log_file;
-static unsigned long big_failed; /* bytes of BIG buffers that could not be allocated (os_big_alloc) */
+static unsigned long big_failed; /* bytes of BIG buffers that could not be allocated (big_alloc_all) */
+static void big_alloc_all(void);
+static unsigned long big_linear, big_heap; /* bytes of BIG buffers in the linear heap and in the heap, for the log */
 static FILE *rom_file; /* ROM read on demand (os_rom_open) */
 static char rom_path[256];
 static LightLock rom_lock; /* the game thread and the card interrupt path */
@@ -45,7 +47,8 @@ static Handle proc;
 
 /* libctru splits the free application memory half and half between the heap and the linear heap by default; the linear
  * heap only holds the framebuffers and the sound buffers here, the DS memory and the ROM go to the heap */
-uint32_t __ctru_linear_heap_size = 8u << 20;
+#define LINEAR_HEAP (8u << 20)
+uint32_t __ctru_linear_heap_size = LINEAR_HEAP;
 extern uint32_t __ctru_heap_size;
 
 /* libctru's __system_allocateHeaps (weak) with the application heap capped at the heap area (0x08000000-0x0E000000, 96 MB),
@@ -96,6 +99,8 @@ int main(void) {
     svcDuplicateHandle(&proc, CUR_PROCESS_HANDLE);
     if (log_file) fprintf(log_file, "nds2cia: heap %lu KB, linear heap %lu KB, application memory %lu KB\n",
                           __ctru_heap_size >> 10, __ctru_linear_heap_size >> 10, osGetMemRegionSize(MEMREGION_APPLICATION) >> 10);
+    big_alloc_all();
+    if (log_file) fprintf(log_file, "nds2cia: runtime buffers %lu KB in the linear heap, %lu KB in the heap\n", big_linear >> 10, big_heap >> 10);
     if (big_failed) {
         if (log_file) fprintf(log_file, "nds2cia: not enough memory for the runtime's buffers (%lu KB asked)\n", big_failed >> 10);
         if (log_file) fclose(log_file);
@@ -113,12 +118,36 @@ int main(void) {
 }
 
 /* ------------------------------------------------------------------ memory */
-/* BIG buffers (nitro.h): constructors, before main; main reports a failure once the log is open */
-void *os_big_alloc(u32 size) {
-    void *p = memalign(0x1000, size);
-    if (p) memset(p, 0, size);
+/* BIG buffers (nitro.h): the constructors only register them; main allocates them, largest first, once every static
+ * initialisation is done (libctru's linear pool is a C++ static that a constructor running before it would see reset).
+ * They go to the linear heap while it keeps its LINEAR_HEAP for the GPU and the sound, else to the heap: once the heap is
+ * at its 96 MB cap, the rest of the free memory is in the linear heap (__system_allocateHeaps), and the other users of the
+ * heap (DS memory, ROM, 3D texture arena) need what the heap had before the buffers left the program image. */
+#define BIG_MAX 32
+static struct { void **p; u32 size; } big[BIG_MAX];
+static int big_n;
+
+void os_big_register(void **p, u32 size) {
+    if (big_n < BIG_MAX) big[big_n].p = p, big[big_n++].size = size;
     else big_failed += size;
-    return p;
+}
+
+static void big_alloc_all(void) {
+    for (int i = 0; i < big_n; i++) {
+        int m = i;
+        for (int j = i + 1; j < big_n; j++)
+            if (big[j].size > big[m].size) m = j;
+        void **p = big[m].p;
+        u32 size = big[m].size;
+        big[m] = big[i];
+        void *q = 0;
+        if (linearSpaceFree() >= size + LINEAR_HEAP) q = linearMemAlign(size, 0x1000);
+        if (q) big_linear += size;
+        else if ((q = memalign(0x1000, size))) big_heap += size;
+        if (q) memset(q, 0, size);
+        else big_failed += size;
+        *p = q;
+    }
 }
 
 #define MIRROR_LIMIT 0x08000000u

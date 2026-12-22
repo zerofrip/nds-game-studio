@@ -55,14 +55,15 @@ u32 nds_host2ds(const volatile void *p); /* verifie que p est dans la fenetre */
 /* plateforme : memoire, fichiers, fils, temps, son (os_win32.c ; macOS : os_posix.c, audio_coreaudio.c) */
 #include "os.h"
 
-/* Large runtime buffers. PC: static arrays. 3DS: allocated on the heap before main (constructor, os_big_alloc): the program
+/* Large runtime buffers. PC: static arrays. 3DS: registered by a constructor (os_big_register) and allocated at the start of
+ * main, after every static initialisation (libctru's linear allocator is a C++ static): the program
  * image starts at 0x00100000 and must end below the DS memory at 0x01FF0000 (core.c reserve), and a large game's
  * translated code (Pokemon Black 2: 26 MB) leaves no room for them there. The indexing code is the same for both:
  * BIG(Poly, polys, 5, [MAX_POLYS]) is `static Poly polys[5][MAX_POLYS]` or `static Poly (*polys)[MAX_POLYS]`. */
 #ifdef __3DS__
 #define BIG(type, name, n, row) \
     static type(*name) row; \
-    __attribute__((constructor)) static void name##_alloc(void) { name = os_big_alloc((u32)(n) * (u32)sizeof *name); }
+    __attribute__((constructor)) static void name##_reg(void) { os_big_register((void **)&name, (u32)(n) * (u32)sizeof *name); }
 #else
 #define BIG(type, name, n, row) static type name[n] row
 #endif
