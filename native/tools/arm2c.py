@@ -505,7 +505,8 @@ class Lifter:
             regs = list(ops[1:])
             load = mn.startswith("ldm")
             mode = {"fd": "ia" if load else "db"}.get(mn[3:], mn[3:] or "ia")
-            wb = ins.writeback
+            # writeback to pc is UNPREDICTABLE (data decoded as code): rv(pc) is a constant, nothing to write back to
+            wb = ins.writeback and ops[0].reg != ARM_REG_PC
         n = len(regs)
         start = {"ia": "_a", "ib": "_a+4", "da": "_a-%d" % (4 * (n - 1)), "db": "_a-%d" % (4 * n)}[mode]
         end = {"ia": "_a+%d" % (4 * n), "ib": "_a+%d" % (4 * n), "da": "_a-%d" % (4 * n), "db": "_a-%d" % (4 * n)}[mode]
