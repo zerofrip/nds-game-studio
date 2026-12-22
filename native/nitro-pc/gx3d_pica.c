@@ -33,6 +33,7 @@ static int vbo_n, batch_start, wmode, cmd_full;
 void nds_log(const char *fmt, ...);
 static TexSlot texc[TEXC];
 static int texc_full, tex_dirty;
+#define TEXC_GONE ((const unsigned int *)1) /* a slot whose texture was dropped (pica_tex_drop) */
 static u8 morton[64];
 
 /* the state that a batch of triangles shares */
@@ -68,7 +69,7 @@ int pica_init(void) {
 static void tex_forget(void) {
     for (int i = 0; i < TEXC; i++)
         if (texc[i].src) {
-            C3D_TexDelete(&texc[i].tex);
+            if (texc[i].src != TEXC_GONE) C3D_TexDelete(&texc[i].tex);
             texc[i].src = 0;
         }
     texc_full = 0;
@@ -76,6 +77,15 @@ static void tex_forget(void) {
 
 /* called between frames (gx_render): no GPU command uses the textures any more */
 void pica_tex_flush(void) { tex_dirty = 1; }
+
+/* nds_tex_partial: one decoded texture is no longer used; its GPU copy is deleted at the next pica_begin. A deleted
+ * slot keeps a marker so that the slots probed after it stay reachable. */
+static const unsigned int *tex_drops[256];
+static int tex_ndrops;
+void pica_tex_drop(const unsigned int *src) {
+    if (tex_ndrops < 256) tex_drops[tex_ndrops++] = src;
+    else tex_dirty = 1; /* too many: every GPU copy goes */
+}
 
 /* the GPU copy of a decoded texture: tiled 8x8 (Morton order inside a tile), bytes A, B, G, R; row t of the DS texture is v = t/h */
 static C3D_Tex *tex_get(const unsigned int *src, int w, int h) {
@@ -149,6 +159,16 @@ void pica_begin(const PicaFrame *f) {
         tex_forget();
         tex_dirty = 0;
     }
+    for (int d = 0; d < tex_ndrops; d++) {
+        u32 at = ((u32)(uintptr_t)tex_drops[d] >> 4) * 2654435761u >> 22 & (TEXC - 1);
+        for (int probe = 0; probe < TEXC && texc[at].src; probe++, at = (at + 1) & (TEXC - 1))
+            if (texc[at].src == tex_drops[d]) {
+                C3D_TexDelete(&texc[at].tex);
+                texc[at].src = TEXC_GONE;
+                break;
+            }
+    }
+    tex_ndrops = 0;
     LightLock_Lock(&gpu_lock);
     pica_stage = 1;
     C3D_FrameBegin(0);

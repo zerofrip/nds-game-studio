@@ -52,6 +52,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `nds_capture_blend` (IREO only, with `nds_capture_3d`) draws it on the PC-resolution image: the new image times
   EVA plus the previous one times EVB. A capture asked on a frame the runtime does not draw goes to the next drawn
   one (the game asks every few frames, about every other frame is drawn). Before, the bank's raw content showed.
+- Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
+  change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
+  3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks
+  and decodes again only the textures that read a changed block (texels, 4x4 indices, palette); their GPU copies are
+  deleted at the next frame. When the decoded-texture arena is half full the old full reset runs. Town at night:
+  3D 5.7 ms a frame, 116 frames shown in 5 seconds instead of 56; the pictures are unchanged.
 - Pokemon Black 2 (IREO), 3DS: the intro's Professor Juniper and Minccino (MCSS sprites) now show. The game loads a
   sprite's texture in a VBlank task that only runs when VCOUNT is on lines 192-200; the runtime's line comes from the
   clock, and on the 3DS the VBlank work done before the interrupt (snapshot, presentation) takes long enough that the

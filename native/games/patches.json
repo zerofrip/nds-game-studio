@@ -5641,7 +5641,8 @@
    "nds_snd_src_check": "1",
    "nds_capture_3d": "1",
    "nds_capture_blend": "1",
-   "nds_vblank_line": "1"
+   "nds_vblank_line": "1",
+   "nds_tex_partial": "1"
   },
   "stubs": {
    "0x01ff8000": "nds_stub_return",

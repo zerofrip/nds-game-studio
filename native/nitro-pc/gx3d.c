@@ -643,8 +643,104 @@ static int same_words(const void *a, const void *b, u32 bytes) {
     return 1;
 }
 
+/* nds_tex_partial (Pokemon Black 2): the game rewrites a little texture memory almost every frame on the field; forgetting
+ * every decoded texture then costs ~50 ms a frame on the 3DS. Instead the memory is compared in blocks and only the
+ * textures that read a changed block (texels, 4x4 indices, palette) are decoded again. */
+#define TEXB_SHIFT 11 /* 2 KB blocks of the 512 KB texture memory */
+#define PALB_SHIFT 8  /* 256 byte blocks of the 96 KB palette memory */
+static u8 tex_blk_dirty[KB(512) >> TEXB_SHIFT], pal_blk_dirty[KB(96) >> PALB_SHIFT];
+
+static int tex_range_dirty(u32 byte, u32 len) {
+    for (u32 b = byte >> TEXB_SHIFT, e = (byte + len - 1) >> TEXB_SHIFT; b <= e; b++)
+        if (tex_blk_dirty[b & ((KB(512) >> TEXB_SHIFT) - 1)]) return 1;
+    return 0;
+}
+static int pal_range_dirty(u32 byte, u32 len) {
+    for (u32 a = byte & ~((1u << PALB_SHIFT) - 1); a < byte + len; a += 1u << PALB_SHIFT)
+        if (pal_blk_dirty[((a >> 14) % 6) * (KB(16) >> PALB_SHIFT) + ((a & 0x3FFF) >> PALB_SHIFT)]) return 1;
+    return 0;
+}
+
+/* whether a decoded texture read memory that changed (the reads of texel(), with their wrapping) */
+static int tex_entry_dirty(u32 key, u32 pal) {
+    static const u8 bpp[8] = {0, 8, 2, 4, 8, 2, 8, 16};
+    u32 fmt = (key >> 26) & 7, w = 8u << ((key >> 20) & 7), h = 8u << ((key >> 23) & 7);
+    u32 base = (key & 0xFFFF) << 3, bytes = w * h * bpp[fmt] / 8;
+    if (bytes && tex_range_dirty(base, bytes)) return 1;
+    switch (fmt) {
+    case 1: return pal_range_dirty(pal << 4, 64);
+    case 2: return pal_range_dirty(pal << 3, 8);
+    case 3: return pal_range_dirty(pal << 4, 32);
+    case 4: return pal_range_dirty(pal << 4, 512);
+    case 6: return pal_range_dirty(pal << 4, 16);
+    case 5: {
+        u32 slotoff = base & 0x1FFFF, idx = 0x20000 + ((base >> 17) == 2 ? 0x10000 : 0) + slotoff / 2;
+        if (tex_range_dirty(idx & ~1u, bytes / 2 + 2)) return 1;
+        for (u32 i = 0; i < sizeof pal_blk_dirty; i++) /* the palette offset is per 4x4 block: any change */
+            if (pal_blk_dirty[i]) return 1;
+        return 0;
+    }
+    }
+    return 0;
+}
+
+/* nds_tex_partial: marks the changed blocks and copies them; 0 when nothing changed */
+static int tex_mark_dirty(const ListState *st) {
+    int any = 0;
+    for (int i = 0; i < 4; i++) {
+        int whole = seen_has_tex[i] != st->has_tex[i];
+        for (u32 b = 0; b < (KB(128) >> TEXB_SHIFT); b++) {
+            u32 off = b << TEXB_SHIFT;
+            int d = whole || (st->has_tex[i] && !same_words(seen_tex[i] + off, st->tex[i] + off, 1u << TEXB_SHIFT));
+            tex_blk_dirty[i * (KB(128) >> TEXB_SHIFT) + b] = (u8)d;
+            if (d && st->has_tex[i]) nds_copy(seen_tex[i] + off, st->tex[i] + off, 1u << TEXB_SHIFT);
+            any |= d;
+        }
+        seen_has_tex[i] = st->has_tex[i];
+    }
+    for (int i = 0; i < 6; i++) {
+        int whole = seen_has_pal[i] != st->has_pal[i];
+        for (u32 b = 0; b < (KB(16) >> PALB_SHIFT); b++) {
+            u32 off = b << PALB_SHIFT;
+            int d = whole || (st->has_pal[i] && !same_words(seen_pal[i] + off, st->pal[i] + off, 1u << PALB_SHIFT));
+            pal_blk_dirty[i * (KB(16) >> PALB_SHIFT) + b] = (u8)d;
+            if (d && st->has_pal[i]) nds_copy(seen_pal[i] + off, st->pal[i] + off, 1u << PALB_SHIFT);
+            any |= d;
+        }
+        seen_has_pal[i] = st->has_pal[i];
+    }
+    return any;
+}
+
 static void tex_cache_check(void) {
     const ListState *st = cur_state;
+    extern const u32 nds_tex_partial;
+    static int partial_ok; /* the seen copies are complete (a full check ran once) */
+    if (nds_tex_partial && partial_ok && tex_used <= TEX_ARENA / 2) {
+        if (!tex_mark_dirty(st)) return;
+        /* the table is rebuilt with the textures that read no changed memory; the others' pixels stay unused in the
+         * arena until the next full reset */
+        static TexEntry keep[TEX_TABLE];
+        int n = 0;
+        for (int i = 0; i < TEX_TABLE; i++) {
+            TexEntry *e = &tex_table[i];
+            if (!e->pixels) continue;
+            if (tex_entry_dirty(e->key, e->pal)) {
+#ifdef __3DS__
+                extern void pica_tex_drop(const unsigned int *src);
+                pica_tex_drop(e->pixels);
+#endif
+            } else keep[n++] = *e;
+        }
+        nds_zero(tex_table, sizeof tex_table);
+        for (int j = 0; j < n; j++) {
+            u32 at = ((keep[j].key * 2654435761u) ^ (keep[j].pal * 40503u)) >> 20;
+            while (tex_table[at].pixels) at = (at + 1) & (TEX_TABLE - 1);
+            tex_table[at] = keep[j];
+        }
+        return;
+    }
+    partial_ok = 1;
     int same = 1;
     for (int i = 0; i < 4 && same; i++)
         same = seen_has_tex[i] == st->has_tex[i] && (!st->has_tex[i] || same_words(seen_tex[i], st->tex[i], KB(128)));
