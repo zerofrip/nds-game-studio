@@ -319,6 +319,8 @@ void os_exit(u32 code) {
     /* the launcher thread reads HID and writes the framebuffers: it stops for good before they are closed */
     launcher_stop = 1;
     if (launcher && threadGetCurrent() != launcher) threadJoin(launcher, U64_MAX);
+    extern void nds_save_flush(void);
+    nds_save_flush(); /* the game's last save writes (arm7.c writes the file a second after them) */
     LightLock_Lock(&log_lock);
     FILE *f = log_file;
     log_file = 0;

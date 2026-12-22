@@ -52,6 +52,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `nds_capture_blend` (IREO only, with `nds_capture_3d`) draws it on the PC-resolution image: the new image times
   EVA plus the previous one times EVB. A capture asked on a frame the runtime does not draw goes to the next drawn
   one (the game asks every few frames, about every other frame is drawn). Before, the bank's raw content showed.
+- 3DS: the save file (`--save`) is written once the game has not written its save for a second, and at exit,
+  instead of at every write: writing the whole 1 MB file to the SD card takes a good part of a second, and Pokemon
+  Black 2 writes its save a page at a time (on NEW GAME it ran at 2 frames per second for minutes). The PC writes at
+  once, as before. Checked with Pokemon Black 2: saved in game, the game left and started again, CONTINUE goes on
+  from the save.
 - Pokemon Black 2 (IREO), 3DS: the 2D is composed by the GPU (`nds_gpu_compose`) on the frames without a display
   capture. `nds_compose_switch` (IREO only) chooses per frame: a frame with the capture on (DISPCAPCNT bit 31) or
   with engine A showing a VRAM bank goes through the CPU composition, which keeps the captures (`nds_capture_3d`,

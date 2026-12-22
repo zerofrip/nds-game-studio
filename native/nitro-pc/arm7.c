@@ -57,9 +57,32 @@ static u8 *save;
 static const char *save_path;
 static u32 *card_cmd; /* dans la memoire DS : result, ?, ?, source, destination, longueur */
 
+/* 3DS: writing the whole file to the SD card takes a good part of a second, and a game writes its save a page at a
+ * time (Pokemon Black 2: thousands of writes on NEW GAME, the game ran at 2 frames per second); the file is written
+ * once the game has not written for a second (arm7_tick), and at exit (os_exit). The PC writes at once, as before. */
+static volatile int save_dirty, save_lock;
+static u32 save_quiet;
+
+/* the game thread (arm7_tick) or the exiting thread (os_exit): one write at a time, so that an exit waits for a write in
+ * progress; a failed write stays due */
+void nds_save_flush(void) {
+    if (!save_path) return;
+    while (__sync_lock_test_and_set(&save_lock, 1)) os_sleep(1);
+    if (save_dirty) {
+        save_dirty = 0;
+        if (os_file_save(save_path, save, SAVE_SIZE) != 0) save_dirty = 1;
+    }
+    __sync_lock_release(&save_lock);
+}
+
 static void save_flush(void) {
     if (!save_path) return;
+#ifdef __3DS__
+    save_dirty = 1;
+    save_quiet = 0;
+#else
     os_file_save(save_path, save, SAVE_SIZE);
+#endif
 }
 
 static void save_load(void) {
@@ -188,4 +211,7 @@ void arm7_init(void) {
 void arm7_tick(void) {
     hle_frame();
     snd_frame();
+#ifdef __3DS__
+    if (save_dirty && ++save_quiet >= 60) nds_save_flush();
+#endif
 }
