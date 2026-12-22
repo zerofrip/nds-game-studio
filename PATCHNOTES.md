@@ -44,7 +44,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   small and stopped at start. Pokemon Black 2 (IREO) now plays its opening on a New 3DS. The ROM is read with
   `FSFILE_Read` through a 512 KB block cache: through stdio each of the title music's small reads took about 13 ms,
   its stream thread took nearly all the game's time and the title's fade-in never ran. The title (logo, PRESS START)
-  now shows; its bottom screen (3D) is still wrong.
+  now shows.
+- Pokemon Black 2 (IREO): the title's bottom screen (3D Kyurem) is a motion blur made with the display capture
+  (the engine's image blended with the previous capture, 12/16 and 4/16, into the bank the screen shows).
+  `nds_capture_blend` (IREO only, with `nds_capture_3d`) draws it on the PC-resolution image: the new image times
+  EVA plus the previous one times EVB. A capture asked on a frame the runtime does not draw goes to the next drawn
+  one (the game asks every few frames, about every other frame is drawn). Before, the bank's raw content showed.
 - arm2c: an LDM/STM with base register pc and writeback (data decoded as code) no longer writes back to a constant;
   the Pokemon Black 2 lift failed to compile on it.
 - Super Mario 64 DS (ASMP): two 3D fixes found by walking Yoshi to the castle door and comparing with an emulator

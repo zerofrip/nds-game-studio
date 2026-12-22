@@ -589,12 +589,18 @@ static inline u16 darken(u16 c, u32 evy) {
  * renvoie 1 pour la 3D seule (bit 24), 2 pour l'image du moteur principal (2D + 3D), 0 sinon */
 extern const u32 nds_capture_3d;
 extern const u32 nds_3d_bright; /* per game (games/patches.json): brightness changes on the 3D (lines) */
+/* nds_capture_blend (Pokemon Black 2's title, motion blur): also source A blended with source B = the displayed bank itself,
+ * (A x EVA + B x EVB) / 16, done on the PC-resolution image (engine_output); returns 3 when A is the 3D alone, 4 when A is
+ * the engine's image (2D + 3D) */
+extern const u32 nds_capture_blend;
 static int capture_shown(const Eng *e) {
     u32 cap = *(const u32 *)(e->io + 0x64);
-    if (!(cap >> 31) || ((cap >> 29) & 3) != 0 || ((cap >> 20) & 3) != 3 || ((cap >> 18) & 3) != 0
-        || ((cap >> 16) & 3) != ((e->dispcnt >> 18) & 3))
+    if (!(cap >> 31) || ((cap >> 20) & 3) != 3 || ((cap >> 18) & 3) != 0 || ((cap >> 16) & 3) != ((e->dispcnt >> 18) & 3))
         return 0;
-    return cap >> 24 & 1 ? 1 : 2;
+    u32 src = (cap >> 29) & 3;
+    if (src == 0) return cap >> 24 & 1 ? 1 : 2;
+    if (nds_capture_blend && src >= 2 && !(cap >> 25 & 1) && ((cap >> 26) & 3) == 0) return cap >> 24 & 1 ? 3 : 4;
+    return 0;
 }
 
 typedef struct { Eng e; u32 *screen; volatile long next; } Band;
@@ -784,14 +790,14 @@ static int render_engine(const Eng *base, u32 *screen) {
     u32 dm = (e.dispcnt >> 16) & 3;
     int with3d = 0;
     int cap = e.main && dm == 2 && nds_capture_3d ? capture_shown(&e) : 0;
-    if (cap == 2) { /* la banque affichee recoit l'image du moteur : on la montre directement, a la resolution du PC */
+    if (cap == 2 || cap == 4) { /* la banque affichee recoit l'image du moteur (4 : melangee ensuite a la precedente) : on la montre directement, a la resolution du PC */
         e.dispcnt = (e.dispcnt & ~0x30000u) | 0x10000u;
         dm = 1;
     }
     if (dm == 0) {
         for (int i = 0; i < 256 * 192; i++) screen[i] = PIXEL(0x7FFF, K_SOLID, 0);
-    } else if (cap == 1) {
-        /* la banque affichee recoit la capture de la 3D seule, image par image : la 3D, directement, a la resolution du PC */
+    } else if (cap == 1 || cap == 3) {
+        /* la banque affichee recoit la capture de la 3D seule (3 : melangee ensuite a la precedente, engine_output), image par image : la 3D, directement, a la resolution du PC */
         for (int i = 0; i < 256 * 192; i++) screen[i] = PIXEL(0, K_3D, 0);
         with3d = 1;
     } else if (e.main && dm == 2) {
@@ -994,8 +1000,27 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
         u32 dispcnt = *(const u32 *)e->io;
         Eng probe = *e;
         probe.dispcnt = dispcnt;
-        if (((dispcnt >> 16) & 3) == 2 && capture_shown(&probe)) {
+        int cap = ((dispcnt >> 16) & 3) == 2 ? capture_shown(&probe) : 0;
+        if (cap) {
+            int had = cap_out && cap_bank == (int)((dispcnt >> 18) & 3) && cap_w == w && cap_h == h;
             if (!cap_out) cap_out = os_mem_alloc(0, FRAME_STRIDE * FRAME_ROWS * 4); /* present.c : MAX_W x MAX_H */
+            if (cap >= 3) { /* (A x EVA + previous capture x EVB) / 16 per channel; no previous one: black */
+                u32 cc = *(const u32 *)(e->io + 0x64), eva = cc & 31, evb = (cc >> 8) & 31;
+                if (eva > 16) eva = 16;
+                if (evb > 16) evb = 16;
+                for (int y = 0; y < h; y++) {
+                    u32 *o = out + y * FRAME_STRIDE;
+                    const u32 *p = cap_out + y * w;
+                    for (int x = 0; x < w; x++) {
+                        u32 a = o[x], b = had ? p[x] : 0, r = 0;
+                        for (int s = 0; s < 32; s += 8) {
+                            u32 v = (((a >> s) & 255) * eva + ((b >> s) & 255) * evb) >> 4;
+                            r |= (v > 255 ? 255 : v) << s;
+                        }
+                        o[x] = r;
+                    }
+                }
+            }
             cap_w = w, cap_h = h;
             for (int y = 0; y < h; y++) nds_copy(cap_out + y * w, out + y * FRAME_STRIDE, w * 4);
             cap_bank = (int)((dispcnt >> 18) & 3);
@@ -1199,10 +1224,21 @@ void gfx_render(void) {
         if (cap_done) REG32(IO + 0x64) &= 0x7FFFFFFFu;
         return;
     }
+    /* nds_capture_blend: a capture asked on a frame that is not drawn goes to the next drawn one (Pokemon Black 2 asks
+     * every other frame and about every other frame is drawn: the drawn ones could all miss it) */
+    static u32 cap_pending;
     /* le dessin precedent n'est pas fini : cette image n'est pas dessinee, le jeu continue */
-    if (worker_busy) { if (cap_done) REG32(IO + 0x64) &= 0x7FFFFFFFu; return; }
+    if (worker_busy) {
+        if (cap_done) {
+            if (nds_capture_blend) cap_pending = REG32(IO + 0x64);
+            REG32(IO + 0x64) &= 0x7FFFFFFFu;
+        }
+        return;
+    }
     worker_busy = 1;
     snapshot_take(snap_cur);
+    if (cap_pending && !cap_done) *(u32 *)(snap_buf[snap_cur].io + 0x64) = cap_pending;
+    cap_pending = 0;
     if (cap_done) REG32(IO + 0x64) &= 0x7FFFFFFFu;
     os_event_set(worker_event);
 }
