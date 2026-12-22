@@ -116,7 +116,16 @@ typedef struct {
     u8 lcdc[4][KB(128)];
     u32 frame;
 } Snapshot;
-static Snapshot snap;
+/* two with nds_gpu_compose (snap_hand_over): the game fills one while the render thread draws the other */
+#ifdef __3DS__
+extern const u32 nds_gpu_compose;
+#define SNAP_HAND_OVER nds_gpu_compose
+#else
+#define SNAP_HAND_OVER 0
+#endif
+static Snapshot snap_buf[2];
+static int snap_cur; /* the one the render thread draws */
+#define snap (snap_buf[snap_cur])
 static volatile int worker_busy;
 static OsEvent worker_event;
 
@@ -143,17 +152,17 @@ static void copy_area(u8 *dst, u32 base, u32 size, u32 *had) {
     *had = now;
 }
 
-static u32 had_bg_a, had_bg_b, had_obj_a, had_obj_b;
+static u32 had_bg_a[2], had_bg_b[2], had_obj_a[2], had_obj_b[2]; /* per snapshot */
 
-static void snapshot_take(void) {
-    Snapshot *s = &snap;
+static void snapshot_take(int index) {
+    Snapshot *s = &snap_buf[index];
     nds_copy(s->io, DS(IO), 0x2000);
     nds_copy(s->pal, DS(0x05000000u), 0x800);
     nds_copy(s->oam, DS(0x07000000u), 0x800);
-    copy_area(s->bg_a, 0x06000000u, KB(512), &had_bg_a);
-    copy_area(s->bg_b, 0x06200000u, KB(128), &had_bg_b);
-    copy_area(s->obj_a, 0x06400000u, KB(256), &had_obj_a);
-    copy_area(s->obj_b, 0x06600000u, KB(128), &had_obj_b);
+    copy_area(s->bg_a, 0x06000000u, KB(512), &had_bg_a[index]);
+    copy_area(s->bg_b, 0x06200000u, KB(128), &had_bg_b[index]);
+    copy_area(s->obj_a, 0x06400000u, KB(256), &had_obj_a[index]);
+    copy_area(s->obj_b, 0x06600000u, KB(128), &had_obj_b[index]);
     for (int i = 0; i < 4; i++) {
         s->has_bgext_a[i] = bgext_a[i] != 0;
         if (bgext_a[i]) nds_copy(s->bgext_a[i], bgext_a[i], KB(8));
@@ -183,7 +192,10 @@ typedef struct {
     const u8 *objext;
     struct Line *ln; /* line buffers of the band that draws */
     int paint;       /* nds_gpu_compose: lines without windows or colour effects are painted layer by layer (lines) */
-    u32 *tex;        /* nds_gpu_compose: each finished line also goes to this GPU texture (layer_row) */
+    u32 *tex;        /* nds_gpu_compose: the finished lines also go to this GPU texture (layer_rows) */
+    const u8 *objs;  /* obj_list: the objects that can show on the screen, in drawing order (render_objs) */
+    int nobjs;
+    const u16 *aff[2]; /* aff_prepare: BG2, BG3 as an affine 16-bit map drawn once for the frame (bg_extended) */
 } Eng;
 
 #define NOPIX 0xFFFF
@@ -198,19 +210,17 @@ typedef struct {
 /* ------------------------------------------------------------------ the 2D as a GPU texture (nds_gpu_compose) */
 static u8 to8[32];
 static u8 tile_at[64]; /* the place of pixel (x & 7, y & 7) in its 8x8 tile (Morton order) */
+static u32 rg_px[1024], b_px[32]; /* a colour's red and green (and alpha 255), its blue: bytes of the texel below */
 
 /* one pixel for gx3d_pica.c pica_present: bytes A, B, G, R - rgb, and in alpha the weight of the colour over the 3D
  * (the sums of compose_rows): 255 solid, 0 the 3D in front, eva*16 the colour blended over it */
 static inline u32 layer_px(u32 p, int with3d) {
-    u32 a = 255, kind = (p >> 16) & 3;
-    if (with3d && kind != K_SOLID) {
-        u32 eva = kind == K_3D ? 0 : (p >> 20) & 31;
-        if (!eva) {
-            a = 0;
-            if (kind != K_3D) p = 0; /* nothing of the colour: the 3D over black, as compose_rows */
-        } else a = eva >= 16 ? 255 : eva * 16;
-    }
-    return (u32)to8[p & 31] << 24 | (u32)to8[(p >> 5) & 31] << 16 | (u32)to8[(p >> 10) & 31] << 8 | a;
+    u32 t = rg_px[p & 0x3FF] | b_px[(p >> 10) & 31];
+    if (!with3d || !(p & 0x30000)) return t;
+    u32 kind = (p >> 16) & 3;
+    u32 eva = kind == K_3D ? 0 : (p >> 20) & 31;
+    if (!eva) return kind == K_3D ? t & ~0xFFu : 0; /* else nothing of the colour: the 3D over black, as compose_rows */
+    return (t & ~0xFFu) | (eva >= 16 ? 255 : eva * 16);
 }
 
 /* line y of 256 pixels into the tiled 256x256 texture (rows 0..191 from the top) */
@@ -234,7 +244,28 @@ typedef struct Line {
     u16 bg[4][256];
     u16 obj[256];
     u8 prio[256], semi[256], win[256], mask[256];
+    u32 oprio; /* render_objs: bit p set if an object of priority p is on the line */
+    u32 rows[8][256]; /* lines with a GPU texture: the lines of one row of tiles before layer_rows (no screen buffer) */
 } Line;
+
+#ifdef __3DS__
+static u16 tile_src[64]; /* the reverse of tile_at: texel k of a tile comes from rows[k's y][k's x] */
+
+/* lines y0..y of one row of tiles (L->rows) into the texture; a whole row of tiles is written tile by tile, in
+ * memory order (one place after the other, whole cache lines), a part of one line by line */
+static void layer_rows(const struct Line *L, u32 *tex, int y0, int y, int with3d) {
+    int r0 = y0 > (y & ~7) ? y0 & 7 : 0, r1 = y & 7;
+    if (r0 || r1 != 7) {
+        for (int r = r0; r <= r1; r++) layer_row(L->rows[r], tex, (y & ~7) + r, with3d);
+        return;
+    }
+    u32 *d = tex + (y >> 3) * 32 * 64;
+    for (int tx = 0; tx < 32; tx++, d += 64) {
+        const u32 *s = &L->rows[0][tx * 8];
+        for (int k = 0; k < 64; k++) d[k] = layer_px(s[tile_src[k]], with3d);
+    }
+}
+#endif
 
 static inline u16 io16(const Eng *e, u32 r) { return *(const u16 *)(e->io + r); }
 static inline u16 pal16(const u8 *p, u32 i) { return *(const u16 *)(p + i * 2) & 0x7FFF; }
@@ -303,8 +334,13 @@ static void aff_line(const Eng *e, int n, int y, s32 *sx, s32 *sy, s32 *dx, s32 
     *dy = pc;
 }
 
+/* the e-> values go to locals in the loops below: with -fno-strict-aliasing every store to the line buffers would make
+ * the compiler load them again for each pixel */
 static void bg_affine(const Eng *e, int n, int y, u32 cnt) {
     u16 *out = e->ln->bg[n];
+    const u8 *vram = e->vram_bg;
+    const u32 vmask = e->bg_mask;
+    const u16 *pal = (const u16 *)e->pal_bg;
     u32 cb = ((cnt >> 2) & 15) * KB(16) + (e->main ? ((e->dispcnt >> 24) & 7) * KB(64) : 0);
     u32 sb = ((cnt >> 8) & 31) * KB(2) + (e->main ? ((e->dispcnt >> 27) & 7) * KB(64) : 0);
     u32 size = 128u << (cnt >> 14);
@@ -314,15 +350,18 @@ static void bg_affine(const Eng *e, int n, int y, u32 cnt) {
     for (int x = 0; x < 256; x++, sx += dx, sy += dy) {
         s32 tx = sx >> 8, ty = sy >> 8;
         if (wrap) { tx &= size - 1; ty &= size - 1; }
-        else if (tx < 0 || ty < 0 || tx >= (s32)size || ty >= (s32)size) { out[x] = NOPIX; continue; }
-        u8 tile = bg8(e, sb + (ty >> 3) * (size >> 3) + (tx >> 3));
-        u8 c = bg8(e, cb + tile * 64 + (ty & 7) * 8 + (tx & 7));
-        out[x] = c ? pal16(e->pal_bg, c) : NOPIX;
+        else if ((u32)tx >= size || (u32)ty >= size) { out[x] = NOPIX; continue; }
+        u8 tile = vram[(sb + (ty >> 3) * (size >> 3) + (tx >> 3)) & vmask];
+        u8 c = vram[(cb + tile * 64 + (ty & 7) * 8 + (tx & 7)) & vmask];
+        out[x] = c ? pal[c] & 0x7FFF : NOPIX;
     }
 }
 
 static void bg_extended(const Eng *e, int n, int y, u32 cnt) {
     u16 *out = e->ln->bg[n];
+    const u8 *vram = e->vram_bg;
+    const u32 vmask = e->bg_mask;
+    const u16 *pal = (const u16 *)e->pal_bg;
     u32 base = ((cnt >> 8) & 31);
     int wrap = (cnt >> 13) & 1;
     s32 sx, sy, dx, dy;
@@ -332,49 +371,105 @@ static void bg_extended(const Eng *e, int n, int y, u32 cnt) {
         u32 cb = ((cnt >> 2) & 15) * KB(16) + (e->main ? ((e->dispcnt >> 24) & 7) * KB(64) : 0);
         u32 sb = base * KB(2) + (e->main ? ((e->dispcnt >> 27) & 7) * KB(64) : 0);
         u32 size = 128u << (cnt >> 14);
+        const u16 *pre = e->aff[n - 2];
+        if (pre) { /* aff_prepare drew the map: one read per pixel */
+            for (int x = 0; x < 256; x++, sx += dx, sy += dy) {
+                s32 tx = sx >> 8, ty = sy >> 8;
+                if (wrap) { tx &= size - 1; ty &= size - 1; }
+                else if ((u32)tx >= size || (u32)ty >= size) { out[x] = NOPIX; continue; }
+                out[x] = pre[ty * size + tx];
+            }
+            return;
+        }
         const u8 *ext = ((e->dispcnt >> 30) & 1) ? e->bgext[n] : 0;
         for (int x = 0; x < 256; x++, sx += dx, sy += dy) {
             s32 tx = sx >> 8, ty = sy >> 8;
             if (wrap) { tx &= size - 1; ty &= size - 1; }
-            else if (tx < 0 || ty < 0 || tx >= (s32)size || ty >= (s32)size) { out[x] = NOPIX; continue; }
-            u16 ent = bg16(e, sb + ((ty >> 3) * (size >> 3) + (tx >> 3)) * 2);
+            else if ((u32)tx >= size || (u32)ty >= size) { out[x] = NOPIX; continue; }
+            u16 ent = *(const u16 *)(vram + ((sb + ((ty >> 3) * (size >> 3) + (tx >> 3)) * 2) & vmask & ~1u));
             u32 px = tx & 7, py = ty & 7;
             if (ent & 0x400) px = 7 - px;
             if (ent & 0x800) py = 7 - py;
-            u8 c = bg8(e, cb + (ent & 0x3FF) * 64 + py * 8 + px);
+            u8 c = vram[(cb + (ent & 0x3FF) * 64 + py * 8 + px) & vmask];
             if (!c) { out[x] = NOPIX; continue; }
-            out[x] = ext ? *(const u16 *)(ext + ((ent >> 12) * 256 + c) * 2) & 0x7FFF : pal16(e->pal_bg, c);
+            out[x] = (ext ? *(const u16 *)(ext + ((ent >> 12) * 256 + c) * 2) : pal[c]) & 0x7FFF;
         }
         return;
     }
     static const u16 ws[4] = {128, 256, 512, 512}, hs[4] = {128, 256, 256, 512};
     u32 w = ws[cnt >> 14], h = hs[cnt >> 14];
     u32 addr = base * KB(16);
-    int direct = (cnt >> 2) & 1;
+    if ((cnt >> 2) & 1) { /* direct colours */
+        for (int x = 0; x < 256; x++, sx += dx, sy += dy) {
+            s32 tx = sx >> 8, ty = sy >> 8;
+            if (wrap) { tx &= w - 1; ty &= h - 1; }
+            else if ((u32)tx >= w || (u32)ty >= h) { out[x] = NOPIX; continue; }
+            u16 c = *(const u16 *)(vram + ((addr + (ty * w + tx) * 2) & vmask & ~1u));
+            out[x] = (c & 0x8000) ? c & 0x7FFF : NOPIX;
+        }
+        return;
+    }
     for (int x = 0; x < 256; x++, sx += dx, sy += dy) {
         s32 tx = sx >> 8, ty = sy >> 8;
         if (wrap) { tx &= w - 1; ty &= h - 1; }
-        else if (tx < 0 || ty < 0 || tx >= (s32)w || ty >= (s32)h) { out[x] = NOPIX; continue; }
-        if (direct) {
-            u16 c = bg16(e, addr + (ty * w + tx) * 2);
-            out[x] = (c & 0x8000) ? c & 0x7FFF : NOPIX;
-        } else {
-            u8 c = bg8(e, addr + ty * w + tx);
-            out[x] = c ? pal16(e->pal_bg, c) : NOPIX;
-        }
+        else if ((u32)tx >= w || (u32)ty >= h) { out[x] = NOPIX; continue; }
+        u8 c = vram[(addr + ty * w + tx) & vmask];
+        out[x] = c ? pal[c] & 0x7FFF : NOPIX;
     }
+}
+
+static const u8 obj_w[4][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}, {8, 8, 8, 8}};
+static const u8 obj_h[4][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}, {8, 8, 8, 8}};
+
+/* once per frame and engine: the objects render_objs looks at, from 127 down to 0 - not the hidden ones, nor those
+ * whose lines are all below the screen (192 to 255) */
+static void obj_list(Eng *e, u8 *list) {
+    const u8 *oam = snap.oam + (e->main ? 0 : 0x400);
+    int n = 0;
+    for (int i = 127; i >= 0; i--) {
+        const u16 *attr = (const u16 *)(oam + i * 8);
+        u16 a0 = attr[0], a1 = attr[1];
+        int affine = (a0 >> 8) & 1;
+        if (!affine && (a0 & 0x200)) continue;
+        u32 shape = a0 >> 14, size = a1 >> 14;
+        if (shape == 3) continue; /* render_objs skips the forbidden shape too */
+        int h = obj_h[shape][size], bh = affine && (a0 & 0x200) ? h * 2 : h;
+        int oy = a0 & 0xFF;
+        if (oy >= 192 && oy + bh <= 256) continue;
+        list[n++] = (u8)i;
+    }
+    e->objs = list;
+    e->nobjs = n;
 }
 
 static void render_objs(const Eng *e, int y) {
     Line *L = e->ln;
-    static const u8 sw[4][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}, {8, 8, 8, 8}};
-    static const u8 sh[4][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}, {8, 8, 8, 8}};
+    const u8 (*sw)[4] = obj_w, (*sh)[4] = obj_h;
     const u8 *oam = snap.oam + (e->main ? 0 : 0x400);
-    for (int x = 0; x < 256; x++) { L->obj[x] = NOPIX; L->prio[x] = 4; L->semi[x] = 0; L->win[x] = 0; }
-    if (!(e->dispcnt & 0x1000)) return;
-    int map1d = (e->dispcnt >> 4) & 1;
-    u32 boundary = map1d ? 32u << ((e->dispcnt >> 20) & 3) : 32;
-    for (int i = 127; i >= 0; i--) {
+    u16 *lobj = L->obj;
+    u8 *lprio = L->prio, *lsemi = L->semi, *lwin = L->win;
+    /* a word at a time (band_lines is aligned): NOPIX, priority 4, not semi-transparent, no window */
+    u32 *w32 = (u32 *)lobj;
+    for (int i = 0; i < 128; i++) w32[i] = 0xFFFFFFFFu;
+    w32 = (u32 *)lprio;
+    for (int i = 0; i < 64; i++) w32[i] = 0x04040404u;
+    w32 = (u32 *)lsemi;
+    for (int i = 0; i < 64; i++) w32[i] = 0;
+    w32 = (u32 *)lwin;
+    for (int i = 0; i < 64; i++) w32[i] = 0;
+    u32 seen = 0; /* the priorities of the objects on this line (lines: their pass is skipped otherwise) */
+    u32 dispcnt = e->dispcnt;
+    if (!(dispcnt & 0x1000)) { L->oprio = 0; return; }
+    const u8 *vobj = e->vram_obj;
+    const u32 omask = e->obj_mask;
+    const u16 *pal_obj = (const u16 *)e->pal_obj;
+    const u8 *objext = (dispcnt >> 31) ? e->objext : 0;
+    int map1d = (dispcnt >> 4) & 1;
+    u32 boundary = map1d ? 32u << ((dispcnt >> 20) & 3) : 32;
+    int bmp1d = (dispcnt >> 6) & 1, bmp256 = (dispcnt >> 5) & 1;
+    u32 bnd = (dispcnt >> 22) & 1 ? 256 : 128;
+    for (int j = 0; j < e->nobjs; j++) {
+        int i = e->objs[j];
         const u16 *attr = (const u16 *)(oam + i * 8);
         u16 a0 = attr[0], a1 = attr[1], a2 = attr[2];
         int affine = (a0 >> 8) & 1;
@@ -396,9 +491,10 @@ static void render_objs(const Eng *e, int y) {
         }
         u32 prio = (a2 >> 10) & 3, tile = a2 & 0x3FF, pal = a2 >> 12;
         int c256 = (a0 >> 13) & 1;
-        for (int bx = 0; bx < bw; bx++) {
+        if (mode != 2) seen |= 1u << prio;
+        int bx0 = ox < 0 ? -ox : 0, bx1 = ox + bw > 256 ? 256 - ox : bw; /* the part on the screen */
+        for (int bx = bx0; bx < bx1; bx++) {
             int sx = ox + bx;
-            if (sx < 0 || sx >= 256) continue;
             int tx, ty;
             if (affine) {
                 int cx = bx - bw / 2, cy = ly - bh / 2;
@@ -412,42 +508,38 @@ static void render_objs(const Eng *e, int y) {
             u16 color;
             if (mode == 3) {
                 u32 off;
-                if ((e->dispcnt >> 6) & 1) {
-                    u32 bnd = (e->dispcnt >> 22) & 1 ? 256 : 128;
-                    off = tile * bnd + (ty * w + tx) * 2;
-                } else if ((e->dispcnt >> 5) & 1) {
-                    off = ((tile & 0x1F) * 8 + ((tile >> 5) & 0x1F) * 256 + ty * 256 + tx) * 2;
-                } else {
-                    off = ((tile & 0xF) * 8 + ((tile >> 4) & 0x1F) * 128 + ty * 128 + tx) * 2;
-                }
-                u16 c = obj16(e, off);
+                if (bmp1d) off = tile * bnd + (ty * w + tx) * 2;
+                else if (bmp256) off = ((tile & 0x1F) * 8 + ((tile >> 5) & 0x1F) * 256 + ty * 256 + tx) * 2;
+                else off = ((tile & 0xF) * 8 + ((tile >> 4) & 0x1F) * 128 + ty * 128 + tx) * 2;
+                u16 c = *(const u16 *)(vobj + (off & omask & ~1u));
                 if (!(c & 0x8000) || pal == 0) continue;
                 color = c & 0x7FFF;
             } else if (c256) {
                 u32 off;
                 if (map1d) off = tile * boundary + (ty >> 3) * (w >> 3) * 64 + (tx >> 3) * 64;
                 else off = (((tile & ~1u) + (ty >> 3) * 32 + (tx >> 3) * 2) & 0x3FF) * 32;
-                u32 c = obj8(e, off + (ty & 7) * 8 + (tx & 7));
+                u32 c = vobj[(off + (ty & 7) * 8 + (tx & 7)) & omask];
                 if (!c) continue;
-                if ((e->dispcnt >> 31) && e->objext) color = *(const u16 *)(e->objext + (pal * 256 + c) * 2) & 0x7FFF;
-                else color = pal16(e->pal_obj, c);
+                if (objext) color = *(const u16 *)(objext + (pal * 256 + c) * 2) & 0x7FFF;
+                else color = pal_obj[c] & 0x7FFF;
             } else {
                 u32 off;
                 if (map1d) off = tile * boundary + (ty >> 3) * (w >> 3) * 32 + (tx >> 3) * 32;
                 else off = ((tile + (ty >> 3) * 32 + (tx >> 3)) & 0x3FF) * 32;
-                u8 b = obj8(e, off + (ty & 7) * 4 + (tx & 7) / 2);
+                u8 b = vobj[(off + (ty & 7) * 4 + (tx & 7) / 2) & omask];
                 u32 c = (tx & 1) ? b >> 4 : b & 15;
                 if (!c) continue;
-                color = pal16(e->pal_obj, pal * 16 + c);
+                color = pal_obj[pal * 16 + c] & 0x7FFF;
             }
-            if (mode == 2) { L->win[sx] = 1; continue; }
-            if (prio <= L->prio[sx] || L->obj[sx] == NOPIX) {
-                L->obj[sx] = color;
-                L->prio[sx] = prio;
-                L->semi[sx] = mode == 1;
+            if (mode == 2) { lwin[sx] = 1; continue; }
+            if (prio <= lprio[sx] || lobj[sx] == NOPIX) {
+                lobj[sx] = color;
+                lprio[sx] = prio;
+                lsemi[sx] = mode == 1;
             }
         }
     }
+    L->oprio = seen;
 }
 
 static void compute_windows(const Eng *e, int y) {
@@ -506,9 +598,52 @@ static int capture_shown(const Eng *e) {
 
 typedef struct { Eng e; u32 *screen; volatile long next; } Band;
 #define STRIP 8 /* lines per piece of work: the helper threads take pieces as they come (core 1 is slower on the 3DS) */
-static Line band_lines[8]; /* one per band: MAX_THREADS below */
+static Line band_lines[8] __attribute__((aligned(8))); /* one per band: MAX_THREADS below */
 
 /* lines y0..y1-1 of an engine in the 2D modes */
+/* the kind of background n in a mode: 0 text, 1 affine, 2 extended (lines) */
+static int bg_kind(u32 mode, int n) {
+    int kind = 0; /* texte */
+    if (n == 2) kind = mode == 2 || mode == 4 ? 1 : mode == 5 ? 2 : 0;
+    if (n == 3) kind = mode == 1 || mode == 2 ? 1 : mode >= 3 ? 2 : 0;
+    if (mode == 6) kind = n == 2 ? 2 : 0;
+    return kind;
+}
+
+/* nds_gpu_compose (painted lines): each shown extended background with a 16-bit map of up to 256x256 pixels is drawn
+ * once for the frame into store (2 x 256 x 256), what bg_extended would read pixel by pixel - map entry, tile, palette */
+static void aff_prepare(Eng *e, u16 *store) {
+    e->aff[0] = e->aff[1] = 0;
+    if (!e->paint) return;
+    u32 mode = e->dispcnt & 7;
+    const u8 *vram = e->vram_bg;
+    const u32 vmask = e->bg_mask;
+    const u16 *pal = (const u16 *)e->pal_bg;
+    for (int n = 2; n < 4; n++) {
+        if (!((e->dispcnt >> (8 + n)) & 1) || bg_kind(mode, n) != 2) continue;
+        u32 cnt = io16(e, 8 + n * 2);
+        if (cnt & 0x80) continue; /* a bitmap: one read per pixel already */
+        u32 size = 128u << (cnt >> 14);
+        if (size > 256) continue;
+        u32 cb = ((cnt >> 2) & 15) * KB(16) + (e->main ? ((e->dispcnt >> 24) & 7) * KB(64) : 0);
+        u32 sb = ((cnt >> 8) & 31) * KB(2) + (e->main ? ((e->dispcnt >> 27) & 7) * KB(64) : 0);
+        const u8 *ext = ((e->dispcnt >> 30) & 1) ? e->bgext[n] : 0;
+        u16 *dst = store + (n - 2) * 256 * 256;
+        for (u32 my = 0; my < size >> 3; my++)
+            for (u32 mx = 0; mx < size >> 3; mx++) {
+                u16 ent = *(const u16 *)(vram + ((sb + (my * (size >> 3) + mx) * 2) & vmask & ~1u));
+                const u16 *epal = ext ? (const u16 *)(ext + (ent >> 12) * 512) : pal;
+                for (u32 py = 0; py < 8; py++)
+                    for (u32 px = 0; px < 8; px++) {
+                        u32 fx = ent & 0x400 ? 7 - px : px, fy = ent & 0x800 ? 7 - py : py;
+                        u8 c = vram[(cb + (ent & 0x3FF) * 64 + fy * 8 + fx) & vmask];
+                        dst[(my * 8 + py) * size + mx * 8 + px] = c ? epal[c] & 0x7FFF : NOPIX;
+                    }
+            }
+        e->aff[n - 2] = dst;
+    }
+}
+
 static void lines(const Eng *e, u32 *screen, int y0, int y1) {
     Line *L = e->ln;
     u32 mode = e->dispcnt & 7;
@@ -532,24 +667,26 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
             on[n] = (e->dispcnt >> (8 + n)) & 1;
             if (!on[n]) continue;
             if (n == 0 && f3d) {
-                for (int x = 0; x < 256; x++) L->bg[0][x] = PIX3D;
+                if (!paint) /* painting marks the 3D directly */
+                    for (int x = 0; x < 256; x++) L->bg[0][x] = PIX3D;
                 continue;
             }
-            int kind = 0; /* texte */
-            if (n == 2) kind = mode == 2 || mode == 4 ? 1 : mode == 5 ? 2 : 0;
-            if (n == 3) kind = mode == 1 || mode == 2 ? 1 : mode >= 3 ? 2 : 0;
-            if (mode == 6) kind = n == 2 ? 2 : 0;
+            int kind = bg_kind(mode, n);
             if (kind == 0) bg_text(e, n, y, cnts[n]);
             else if (kind == 1) bg_affine(e, n, y, cnts[n]);
             else bg_extended(e, n, y, cnts[n]);
         }
         render_objs(e, y);
-        u32 *out = screen + y * 256;
+        u32 *out = e->tex ? L->rows[y & 7] : screen + y * 256;
         if (paint) {
             for (int x = 0; x < 256; x++) out[x] = backdrop;
             for (int p = 3; p >= 0; p--) {
                 for (int n = 3; n >= 0; n--) { /* the lower number in front, at one priority */
                     if (!on[n] || prio[n] != (u32)p) continue;
+                    if (n == 0 && f3d) { /* the 3D everywhere, over what is below it */
+                        for (int x = 0; x < 256; x++) out[x] |= K_3D << 16;
+                        continue;
+                    }
                     const u16 *bg = L->bg[n];
                     for (int x = 0; x < 256; x++) {
                         u32 c = bg[x];
@@ -557,11 +694,12 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
                         out[x] = c == PIX3D ? out[x] | K_3D << 16 : c;
                     }
                 }
-                for (int x = 0; x < 256; x++) /* an object in front of the backgrounds of its priority */
-                    if (L->obj[x] != NOPIX && L->prio[x] == p) out[x] = L->obj[x];
+                if ((L->oprio >> p) & 1) /* an object in front of the backgrounds of its priority */
+                    for (int x = 0; x < 256; x++)
+                        if (L->obj[x] != NOPIX && L->prio[x] == p) out[x] = L->obj[x];
             }
 #ifdef __3DS__
-            if (e->tex) layer_row(out, e->tex, y, f3d);
+            if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d);
 #endif
             continue;
         }
@@ -613,7 +751,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
             out[x] = PIXEL(col, K_SOLID, 0);
         }
 #ifdef __3DS__
-        if (e->tex) layer_row(out, e->tex, y, f3d);
+        if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d);
 #endif
     }
 }
@@ -653,8 +791,15 @@ static int render_engine(const Eng *base, u32 *screen) {
         for (int i = 0; i < 256 * 192; i++) screen[i] = PIXEL(src[i] & 0x7FFF, K_SOLID, 0);
     } else {
         with3d = e.main && (e.dispcnt & 8) && (e.dispcnt & 0x100);
+        static u8 objs[2][128];
+        static u16 aff_store[2][2 * 256 * 256];
+        obj_list(&e, objs[e.main ? 0 : 1]);
+        aff_prepare(&e, aff_store[e.main ? 0 : 1]);
         Band b = {e, screen, 0};
-        gfx_parallel(lines_band, &b);
+        /* nds_gpu_compose: the render thread draws the lines alone - the helper thread on core 1 is held up now and then
+         * (by up to 20 ms on the 3DS, waits the render thread would share) */
+        if (e.tex) lines_band(&b, 0, 1);
+        else gfx_parallel(lines_band, &b);
     }
     return with3d;
 }
@@ -899,9 +1044,13 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt) {
 static int gpu_compose_on(void) {
     if (gpu_compose < 0) {
         gpu_compose = nds_gpu_compose && !nds_capture_3d && gx_gpu_picture() && pica_compose_init();
+        for (int i = 0; i < 1024; i++) rg_px[i] = (u32)to8[i & 31] << 24 | (u32)to8[i >> 5] << 16 | 255;
+        for (int i = 0; i < 32; i++) b_px[i] = (u32)to8[i] << 8;
         for (int y = 0; y < 8; y++)
             for (int x = 0; x < 8; x++)
                 tile_at[y * 8 + x] = (u8)((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3));
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++) tile_src[tile_at[y * 8 + x]] = (u16)(y * 256 + x);
         if (nds_gpu_compose) nds_log("2D: %s", gpu_compose ? "composed by the GPU" : "the GPU composition cannot be used, CPU composition");
     }
     return gpu_compose;
@@ -913,10 +1062,49 @@ static u32 *back_top, *back_bottom;
 
 static void render_once(void);
 
+/* nds_gpu_compose: the game takes a snapshot at each VBlank, into the one the render thread does not draw; the render
+ * thread, done with a frame, goes on at once with a newer one if there is one. The game's VBlanks come 12 to 20 ms
+ * apart: a frame drawn in 14 ms would otherwise miss the next VBlank half of the time, and wait for the one after. */
+static volatile int snap_lock, snap_ready; /* snap_ready: the other snapshot is newer than snap, and complete */
+
+static void snap_lock_take(void) {
+    while (__sync_lock_test_and_set(&snap_lock, 1)) {}
+}
+
+/* the game thread, at a VBlank */
+static void snap_hand_over(void) {
+    snap_lock_take();
+    int w = snap_cur ^ 1; /* snap_cur changes only under the lock, and not while snap_ready is 0 */
+    snap_ready = 0;
+    __sync_lock_release(&snap_lock);
+    snapshot_take(w);
+    snap_lock_take();
+    int start = !worker_busy;
+    if (start) {
+        snap_cur = w;
+        worker_busy = 1;
+    } else snap_ready = 1;
+    __sync_lock_release(&snap_lock);
+    if (start) os_event_set(worker_event);
+}
+
+/* the render thread, after a frame: 1 if it goes on with a newer snapshot, else it waits for the game's next VBlank */
+static int snap_next(void) {
+    snap_lock_take();
+    int more = snap_ready;
+    if (more) {
+        snap_cur ^= 1;
+        snap_ready = 0;
+    } else worker_busy = 0;
+    __sync_lock_release(&snap_lock);
+    return more;
+}
+
 static void render_thread(void *arg) {
     for (;;) {
         os_event_wait(worker_event);
         render_once();
+        while (SNAP_HAND_OVER && snap_next()) render_once();
     }
 }
 
@@ -972,7 +1160,7 @@ static void render_once(void) {
             for (int i = 0; i < 6; i++) prof_t[i] = 0;
             prof_n = 0;
         }
-        worker_busy = 0;
+        if (!SNAP_HAND_OVER) worker_busy = 0; /* else snap_next */
     }
 }
 
@@ -995,11 +1183,16 @@ void gfx_render(void) {
     gx_begin_frame();
     /* nds_capture_3d : la capture finit a l'image, comme sur la console (bit 31 de DISPCAPCNT) ; la photo la garde ci-dessous */
     int cap_done = nds_capture_3d && (REG32(IO + 0x64) >> 31);
-    if (nds_fixed_clock) { snapshot_take(); if (cap_done) REG32(IO + 0x64) &= 0x7FFFFFFFu; render_once(); return; } /* chaque image, dans l'ordre */
+    if (nds_fixed_clock) { snapshot_take(snap_cur); if (cap_done) REG32(IO + 0x64) &= 0x7FFFFFFFu; render_once(); return; } /* chaque image, dans l'ordre */
+    if (SNAP_HAND_OVER) {
+        snap_hand_over();
+        if (cap_done) REG32(IO + 0x64) &= 0x7FFFFFFFu;
+        return;
+    }
     /* le dessin precedent n'est pas fini : cette image n'est pas dessinee, le jeu continue */
     if (worker_busy) { if (cap_done) REG32(IO + 0x64) &= 0x7FFFFFFFu; return; }
     worker_busy = 1;
-    snapshot_take();
+    snapshot_take(snap_cur);
     if (cap_done) REG32(IO + 0x64) &= 0x7FFFFFFFu;
     os_event_set(worker_event);
 }

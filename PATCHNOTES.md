@@ -36,6 +36,21 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   are painted layer by layer from the back instead of searching each pixel's two top layers (no pixel differed from
   the search on 852 464 checked lines). New 3DS, Yoshi in front of the castle: 146 to 166 frames shown in 5 seconds,
   95 to 104 before. With `--profile`, "flip" is now the GPU composition and "2D lines" include the texture writes.
+- Super Mario 64 DS (ASMP), 3DS: about 60 frames shown per second in gameplay (295 to 298 in 5 seconds, 146 to 166
+  before). With `nds_gpu_compose`:
+  - the game takes a snapshot at each VBlank into a second buffer while the render thread draws the first, and the
+    render thread goes on at once with the newest one. The game's VBlanks come 12 to 20 ms apart, so a frame drawn in
+    14 ms missed the next one about half of the time and waited for the one after;
+  - the render thread draws the lines alone: the helper thread on core 1 was held up for up to 20 ms now and then
+    (core 1 is shared with the system), and the render thread waited for it;
+  - the texture is written a row of tiles at a time, in memory order, from 8 line buffers that stay in the cache (no
+    screen-sized buffer); a 16-bit-map affine background of up to 256x256 pixels is drawn once per frame and then
+    read once per pixel (the bottom screen's map).
+
+  For all games, with the same pixels: the line code keeps the engine's values in locals (with `-fno-strict-aliasing`
+  each store made the compiler load them again), objects whose lines are all below the screen are skipped once per
+  frame, and the object buffers are cleared a word at a time. On the console every texel of 737 280 lines matched the
+  code before these changes.
 - Runtime, 3DS GPU (e37ac8e): textures were sampled upside down in t, which swapped and flipped the Super Mario 64 DS
   title and file select labels; the rows are now uploaded bottom first.
 - CI du SDK des mods : le modèle se compile de nouveau sous Windows. Le runner Windows de GitHub n'a plus
