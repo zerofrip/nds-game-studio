@@ -1078,7 +1078,8 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt) {
 /* once, after the first gx_render (which decides whether the GPU draws the 3D) */
 static int gpu_compose_on(void) {
     if (gpu_compose < 0) {
-        gpu_compose = nds_gpu_compose && !nds_capture_3d && gx_gpu_picture() && pica_compose_init();
+        extern const u32 nds_compose_switch;
+        gpu_compose = nds_gpu_compose && (!nds_capture_3d || nds_compose_switch) && gx_gpu_picture() && pica_compose_init();
         for (int i = 0; i < 1024; i++) rg_px[i] = (u32)to8[i & 31] << 24 | (u32)to8[i >> 5] << 16 | 255;
         for (int i = 0; i < 32; i++) b_px[i] = (u32)to8[i] << 8;
         for (int y = 0; y < 8; y++)
@@ -1169,7 +1170,11 @@ static void render_once(void) {
         u32 pow = *(const u16 *)(snap.io + 0x304);
         u32 *sa = (pow >> 15) ? back_top : back_bottom, *sb = (pow >> 15) ? back_bottom : back_top;
 #ifdef __3DS__
-        if (gpu_compose_on()) compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt);
+        /* nds_compose_switch (Pokemon Black 2, with nds_capture_3d): a frame with a display capture on, or with engine A
+         * showing a VRAM bank, is composed by the CPU (engine_output keeps the captures); the others by the GPU */
+        extern const u32 nds_compose_switch;
+        int cpu_frame = nds_compose_switch && ((*(const u32 *)(snap.io + 0x64) >> 31) || ((*(const u32 *)snap.io >> 16) & 3) == 2);
+        if (gpu_compose_on() && !cpu_frame) compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt);
         else
 #endif
         {

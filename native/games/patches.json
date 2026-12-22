@@ -5642,7 +5642,9 @@
    "nds_capture_3d": "1",
    "nds_capture_blend": "1",
    "nds_vblank_line": "1",
-   "nds_tex_partial": "1"
+   "nds_tex_partial": "1",
+   "nds_gpu_compose": "1",
+   "nds_compose_switch": "1"
   },
   "stubs": {
    "0x01ff8000": "nds_stub_return",
