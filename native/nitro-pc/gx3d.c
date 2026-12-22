@@ -1167,6 +1167,19 @@ void gx_wait(void) {
 #endif
 }
 
+#ifdef __3DS__
+/* nds_gpu_compose (gfx.c): the GPU puts the 3D picture on the screens itself, gx_wait's read-back is not needed */
+void gx_release(void) {
+    if (gpu_pending) {
+        gpu_pending = 0;
+        pica_release();
+    }
+}
+
+/* 1 when every 3D picture is drawn by the GPU (known after the first gx_render): no software drawing, no --gpu-check */
+int gx_gpu_picture(void) { return gpu_on == 1 && !gpu_check_every; }
+#endif
+
 const u32 *gx_render(int w, int h, int k, int margin) {
     static int last_w, last_h;
     if (!color_buf) {

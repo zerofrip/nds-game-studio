@@ -269,7 +269,7 @@ def game_patches(code):
 
 
 # Toujours definies : les autres jeux gardent 0, et le runtime sait que la fonction n'existe pas pour eux
-PATCH_VALUES = ["nds_net_screens", "nds_net_menu_screen", "nds_old_sdk", "nds_stack_margin", "nds_stack_reuse", "nds_long_args", "nds_snd_new_ids", "nds_card_bus", "nds_dma_edge", "nds_nvram", "nds_twl_shared", "nds_gxfifo_irq", "nds_tp_validity", "nds_snd_old_ids", "nds_snd_launch_ids", "nds_capture_3d", "nds_vblank_count", "nds_irq_mode", "nds_snd_src_check", "nds_irq_nest"]
+PATCH_VALUES = ["nds_net_screens", "nds_net_menu_screen", "nds_old_sdk", "nds_stack_margin", "nds_stack_reuse", "nds_long_args", "nds_snd_new_ids", "nds_card_bus", "nds_dma_edge", "nds_nvram", "nds_twl_shared", "nds_gxfifo_irq", "nds_tp_validity", "nds_snd_old_ids", "nds_snd_launch_ids", "nds_capture_3d", "nds_vblank_count", "nds_irq_mode", "nds_snd_src_check", "nds_irq_nest", "nds_gpu_compose"]
 
 
 def has_asm(text):

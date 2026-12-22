@@ -28,6 +28,14 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   interrupt). The runtime did not nest interrupts, so the flag never cleared. A hook at 0x0205a358 and the value
   `nds_irq_nest` (the flag's address) deliver the waiting interrupts there, until the flag is 0. Checked on a New 3DS:
   the opening plays and Yoshi can be moved.
+- Super Mario 64 DS (ASMP), 3DS: the GPU puts the two screens together (`nds_gpu_compose`, off for the other games).
+  Before, the 3D picture was read back from the GPU, mixed with the 2D by the CPU and copied to the screens by the
+  CPU. Now each 2D line goes to a GPU texture as it is drawn, and the GPU draws each screen from it and from the 3D
+  target in up to four passes (the 2D behind the 3D, the 3D, the 2D over it, MASTER_BRIGHT), straight into the
+  framebuffers (`gx3d_pica.c` `pica_present`). Lines without windows, second blend targets or a brightness change
+  are painted layer by layer from the back instead of searching each pixel's two top layers (no pixel differed from
+  the search on 852 464 checked lines). New 3DS, Yoshi in front of the castle: 146 to 166 frames shown in 5 seconds,
+  95 to 104 before. With `--profile`, "flip" is now the GPU composition and "2D lines" include the texture writes.
 - Runtime, 3DS GPU (e37ac8e): textures were sampled upside down in t, which swapped and flipped the Super Mario 64 DS
   title and file select labels; the rows are now uploaded bottom first.
 - CI du SDK des mods : le modèle se compile de nouveau sous Windows. Le runner Windows de GitHub n'a plus

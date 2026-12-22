@@ -263,6 +263,134 @@ void pica_exit(void) {
         svcSleepThread(10000000);
     }
 }
+/* ------------------------------------------------------------------ composition on the GPU (nds_gpu_compose, gfx.c) */
+/* The 2D of an engine comes as a 256x256 RGBA texture of which rows 0..191 are used (gfx.c writes only those, the
+ * memory holds only those): rgb the colour, alpha its weight over the 3D (255 solid 2D, 0 the 3D in front of this
+ * colour, between: the 2D blended over the 3D). The 3D target is read as a texture of the same layout. A screen
+ * is drawn in up to four passes over black, the same sums as gfx.c compose_rows:
+ *   1. the 2D where alpha = 0 (the colour behind the 3D)
+ *   2. the 3D, blended by its own alpha over that
+ *   3. the 2D where alpha > 0, blended by that alpha over the 3D (alpha 255: the 2D alone)
+ *   4. MASTER_BRIGHT: white or black, blended by bright/16
+ * The framebuffers then receive the two targets (citro3d's display transfer) and are swapped at the VBlank. */
+#define LAYER_BYTES (W * H * 4)
+volatile unsigned int pica_shown; /* frames given to the screens (os_3ds.c counts them) */
+static int compose_ready = -1, layer_buf;
+static C3D_RenderTarget *screen_target[2];
+static C3D_Tex layer_tex[2][2], tex3d; /* [buffer][engine]: the CPU fills one set while the GPU may still read the other */
+static GVtx *quad;                     /* 4 vertices per screen, a strip */
+static C3D_BufInfo quad_buf;
+
+static void tex_alias(C3D_Tex *t, void *data) {
+    memset(t, 0, sizeof *t);
+    t->data = data;
+    t->fmt = GPU_RGBA8;
+    t->size = 256 * 256 * 4;
+    t->width = 256;
+    t->height = 256;
+    t->param = GPU_TEXTURE_MODE(GPU_TEX_2D) | GPU_TEXTURE_MAG_FILTER(GPU_NEAREST) | GPU_TEXTURE_MIN_FILTER(GPU_NEAREST) |
+               GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
+}
+
+int pica_compose_init(void) {
+    if (compose_ready >= 0) return compose_ready;
+    compose_ready = 0;
+    if (ready != 1) return 0;
+    static const int screen_w[2] = {400, 320};
+    const u32 out = GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+                    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+    quad = linearAlloc(8 * sizeof(GVtx));
+    if (!quad) return 0;
+    for (int s = 0; s < 2; s++) {
+        screen_target[s] = C3D_RenderTargetCreate(240, screen_w[s], GPU_RB_RGBA8, -1);
+        if (!screen_target[s]) return 0;
+        C3D_RenderTargetSetOutput(screen_target[s], s ? GFX_BOTTOM : GFX_TOP, GFX_LEFT, out);
+        for (int b = 0; b < 2; b++) {
+            void *mem = linearAlloc(LAYER_BYTES);
+            if (!mem) return 0;
+            memset(mem, 0, LAYER_BYTES);
+            tex_alias(&layer_tex[b][s], mem);
+        }
+        /* the DS picture in the middle of the screen; texture rows 0..191 from the top: v = 1 - row / 256 */
+        C3D_Mtx proj;
+        Mtx_OrthoTilt(&proj, 0.0f, (float)screen_w[s], 240.0f, 0.0f, 1.0f, -1.0f, true);
+        float x0 = (float)((screen_w[s] - W) / 2), y0 = (float)((240 - H) / 2);
+        static const float corner[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+        for (int i = 0; i < 4; i++) {
+            C3D_FVec p = Mtx_MultiplyFVec4(&proj, FVec4_New(x0 + corner[i][0] * W, y0 + corner[i][1] * H, 0.5f, 1.0f));
+            quad[s * 4 + i] = (GVtx){p.x, p.y, p.z, p.w, 1, 1, 1, 1, corner[i][0], 1.0f - corner[i][1] * H / 256.0f};
+        }
+    }
+    GSPGPU_FlushDataCache(quad, 8 * sizeof(GVtx));
+    BufInfo_Init(&quad_buf);
+    BufInfo_Add(&quad_buf, quad, sizeof(GVtx), 3, 0x210);
+    tex_alias(&tex3d, target->frameBuf.colorBuf); /* 256x192 target: rows 192..255 are never sampled */
+    gfxSetDoubleBuffering(GFX_TOP, true);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    compose_ready = 1;
+    return 1;
+}
+
+unsigned int *pica_layer(int engine) { return layer_tex[layer_buf][engine & 1].data; }
+
+void pica_release(void) {
+    pica_stage = 0;
+    LightLock_Unlock(&gpu_lock);
+}
+
+static void pass(int screen, C3D_Tex *t, u32 constant, int blend, GPU_TESTFUNC test) {
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    if (t) {
+        C3D_TexBind(0, t);
+        C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, 0, 0);
+    } else {
+        C3D_TexEnvSrc(env, C3D_Both, GPU_CONSTANT, 0, 0);
+        C3D_TexEnvColor(env, constant);
+    }
+    C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    C3D_AlphaTest(test != GPU_ALWAYS, test, 0);
+    if (blend)
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ZERO);
+    else
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_DrawArrays(GPU_TRIANGLE_STRIP, screen * 4, 4);
+}
+
+void pica_present(const PicaScreen *engines, int top_engine) {
+    LightLock_Lock(&gpu_lock);
+    pica_stage = 4;
+    for (int e = 0; e < 2; e++) svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)layer_tex[layer_buf][e].data, LAYER_BYTES); /* not through GSP: much faster */
+    C3D_FrameBegin(0);
+    C3D_BindProgram(&prog);
+    C3D_SetAttrInfo(&attr);
+    C3D_SetBufInfo(&quad_buf);
+    C3D_CullFace(GPU_CULL_NONE);
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0); /* the 3D frame clips to its viewport */
+    for (int s = 0; s < 2; s++) {
+        int e = s ? !top_engine : top_engine;
+        const PicaScreen *p = &engines[e];
+        C3D_Tex *layer = &layer_tex[layer_buf][e];
+        C3D_RenderTargetClear(screen_target[s], C3D_CLEAR_ALL, 0x000000FF, 0);
+        C3D_FrameDrawOn(screen_target[s]);
+        if (p->with3d) {
+            pass(s, layer, 0, 0, GPU_EQUAL);
+            pass(s, &tex3d, 0, 1, GPU_ALWAYS);
+        }
+        pass(s, layer, 0, 1, GPU_GREATER);
+        if ((p->bright_mode == 1 || p->bright_mode == 2) && p->bright) {
+            u32 a = p->bright >= 16 ? 255 : (u32)p->bright * 16;
+            pass(s, 0, a << 24 | (p->bright_mode == 1 ? 0xFFFFFF : 0), 1, GPU_ALWAYS);
+        }
+    }
+    C3D_FrameEnd(0);
+    layer_buf ^= 1;
+    pica_shown++;
+    pica_stage = 0;
+    LightLock_Unlock(&gpu_lock);
+}
 #else
 typedef int gx3d_pica_unused; /* the PC builds: nothing */
 #endif

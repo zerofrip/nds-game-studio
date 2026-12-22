@@ -32,3 +32,15 @@ void pica_poly(const PicaPoly *p);
 void pica_submit(void);        /* starts the drawing on the GPU */
 void pica_finish(unsigned int *out); /* waits for it; out: 256x192 RGBA 8 bits, R in the low byte, top row first */
 void pica_tex_flush(void);     /* the decoded textures changed: forget the GPU copies */
+
+/* nds_gpu_compose (gfx.c): the 2D of both engines and the 3D picture are put together by the GPU, straight into the
+ * 3DS framebuffers (no read-back of the 3D, no CPU composition, no CPU copy to the screens) */
+typedef struct {
+    int with3d;                /* the engine shows the 3D (its 2D layer has pixels behind and over it) */
+    int bright_mode, bright;   /* MASTER_BRIGHT: 1 brighter, 2 darker, by bright/16 */
+} PicaScreen;
+
+int pica_compose_init(void);   /* 1 if the composition can be used (once; later calls return the first answer) */
+unsigned int *pica_layer(int engine); /* the tiled 256x256 RGBA texture of engine 0 (main) or 1 (sub) for the next frame */
+void pica_release(void);       /* the 3D is submitted and stays on the GPU: no read-back */
+void pica_present(const PicaScreen *engines, int top_engine); /* both screens (engines[0] main, [1] sub), shown */

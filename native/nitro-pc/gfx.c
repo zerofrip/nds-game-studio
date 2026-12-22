@@ -182,6 +182,8 @@ typedef struct {
     const u8 **bgext;
     const u8 *objext;
     struct Line *ln; /* line buffers of the band that draws */
+    int paint;       /* nds_gpu_compose: lines without windows or colour effects are painted layer by layer (lines) */
+    u32 *tex;        /* nds_gpu_compose: each finished line also goes to this GPU texture (layer_row) */
 } Eng;
 
 #define NOPIX 0xFFFF
@@ -191,6 +193,41 @@ typedef struct {
 #define K_3D 1u    /* la 3D passe devant `couleur` */
 #define K_OVER 2u  /* `couleur` melangee par-dessus la 3D */
 #define PIXEL(color, kind, alpha) ((u32)(color) | ((kind) << 16) | ((u32)(alpha) << 20))
+
+#ifdef __3DS__
+/* ------------------------------------------------------------------ the 2D as a GPU texture (nds_gpu_compose) */
+static u8 to8[32];
+static u8 tile_at[64]; /* the place of pixel (x & 7, y & 7) in its 8x8 tile (Morton order) */
+
+/* one pixel for gx3d_pica.c pica_present: bytes A, B, G, R - rgb, and in alpha the weight of the colour over the 3D
+ * (the sums of compose_rows): 255 solid, 0 the 3D in front, eva*16 the colour blended over it */
+static inline u32 layer_px(u32 p, int with3d) {
+    u32 a = 255, kind = (p >> 16) & 3;
+    if (with3d && kind != K_SOLID) {
+        u32 eva = kind == K_3D ? 0 : (p >> 20) & 31;
+        if (!eva) {
+            a = 0;
+            if (kind != K_3D) p = 0; /* nothing of the colour: the 3D over black, as compose_rows */
+        } else a = eva >= 16 ? 255 : eva * 16;
+    }
+    return (u32)to8[p & 31] << 24 | (u32)to8[(p >> 5) & 31] << 16 | (u32)to8[(p >> 10) & 31] << 8 | a;
+}
+
+/* line y of 256 pixels into the tiled 256x256 texture (rows 0..191 from the top) */
+static void layer_row(const u32 *s, u32 *tex, int y, int with3d) {
+    u32 *d = tex + (y >> 3) * 32 * 64 + tile_at[(y & 7) * 8]; /* in a tile, x adds 0 1 4 5 16 17 20 21 to the row's place */
+    for (int tx = 0; tx < 32; tx++, s += 8, d += 64) {
+        d[0] = layer_px(s[0], with3d);
+        d[1] = layer_px(s[1], with3d);
+        d[4] = layer_px(s[2], with3d);
+        d[5] = layer_px(s[3], with3d);
+        d[16] = layer_px(s[4], with3d);
+        d[17] = layer_px(s[5], with3d);
+        d[20] = layer_px(s[6], with3d);
+        d[21] = layer_px(s[7], with3d);
+    }
+}
+#endif
 
 /* the buffers of one line; each band of lines has its own (gfx_parallel) */
 typedef struct Line {
@@ -483,6 +520,9 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
     if (bldy > 16) bldy = 16;
     u32 bm = (bldcnt >> 6) & 3;
     int f3d = e->main && (e->dispcnt & 8) && (e->dispcnt & 0x100);
+    /* no window, no second target, no brightness change: a pixel is its top layer (or the 3D over the layer below
+     * it), as the search below finds it - the layers are painted from the back, the 3D marks what it covers */
+    int paint = e->paint && !((e->dispcnt >> 13) & 7) && !((bldcnt >> 8) & 0x3F) && (bm < 2 || !(bldcnt & 0x3F) || !bldy);
     for (int y = y0; y < y1; y++) {
         u32 cnts[4], prio[4];
         int on[4];
@@ -504,13 +544,33 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
             else bg_extended(e, n, y, cnts[n]);
         }
         render_objs(e, y);
+        u32 *out = screen + y * 256;
+        if (paint) {
+            for (int x = 0; x < 256; x++) out[x] = backdrop;
+            for (int p = 3; p >= 0; p--) {
+                for (int n = 3; n >= 0; n--) { /* the lower number in front, at one priority */
+                    if (!on[n] || prio[n] != (u32)p) continue;
+                    const u16 *bg = L->bg[n];
+                    for (int x = 0; x < 256; x++) {
+                        u32 c = bg[x];
+                        if (c == NOPIX) continue;
+                        out[x] = c == PIX3D ? out[x] | K_3D << 16 : c;
+                    }
+                }
+                for (int x = 0; x < 256; x++) /* an object in front of the backgrounds of its priority */
+                    if (L->obj[x] != NOPIX && L->prio[x] == p) out[x] = L->obj[x];
+            }
+#ifdef __3DS__
+            if (e->tex) layer_row(out, e->tex, y, f3d);
+#endif
+            continue;
+        }
         compute_windows(e, y);
         /* the shown backgrounds, by priority then number: the order in which a pixel looks for its two top layers */
         int order[4], nl = 0;
         for (u32 p = 0; p < 4; p++)
             for (int n = 0; n < 4; n++)
                 if (on[n] && prio[n] == p) order[nl++] = n;
-        u32 *out = screen + y * 256;
         for (int x = 0; x < 256; x++) {
             /* the two top layers, for blending; an object goes in front of the backgrounds of its priority */
             u16 c1 = backdrop, c2 = backdrop;
@@ -552,6 +612,9 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
             }
             out[x] = PIXEL(col, K_SOLID, 0);
         }
+#ifdef __3DS__
+        if (e->tex) layer_row(out, e->tex, y, f3d);
+#endif
     }
 }
 
@@ -785,6 +848,66 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
     }
 }
 
+/* ------------------------------------------------------------------ composition on the 3DS GPU (nds_gpu_compose) */
+#ifdef __3DS__
+#include "pica.h"
+extern const u32 nds_gpu_compose;
+void gx_release(void);    /* gx3d.c */
+int gx_gpu_picture(void); /* gx3d.c */
+static int gpu_compose = -1;
+
+/* the 256x192 pixels of an engine drawn without lines() (white, VRAM display) as its GPU texture */
+typedef struct { const u32 *raw; u32 *tex; int with3d; volatile long next; } Layer;
+
+static void layer_band(void *arg, int band, int bands) {
+    Layer *L = arg;
+    for (;;) {
+        int ty = (int)__sync_fetch_and_add(&L->next, 1); /* a row of tiles: 8 lines */
+        if (ty >= 24) return;
+        for (int r = 0; r < 8; r++) layer_row(L->raw + (ty * 8 + r) * 256, L->tex, ty * 8 + r, L->with3d);
+    }
+}
+
+/* the frame of render_once, both engines put on the screens by the GPU */
+static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt) {
+    PicaScreen scr[2];
+    for (int i = 0; i < 2; i++) {
+        Eng ep = *(i ? b : a);
+        const Eng *e = &ep;
+        ep.paint = 1;
+        ep.tex = pica_layer(i);
+        s64 pe = os_time_now();
+        int with3d = render_engine(e, raw[i]);
+        prof_t[4 + i] += os_time_now() - pe;
+        u32 dm = (*(const u32 *)e->io >> 16) & 3;
+        if (dm == 0 || (e->main && dm == 2)) { /* render_engine filled raw without lines() */
+            Layer L = {raw[i], ep.tex, with3d, 0};
+            gfx_parallel(layer_band, &L);
+        }
+        u32 mb = *(const u16 *)(e->io + 0x6C);
+        scr[i].with3d = with3d;
+        scr[i].bright_mode = (int)(mb >> 14);
+        scr[i].bright = (int)(mb & 31) > 16 ? 16 : (int)(mb & 31);
+        prof_mark(1 + i, pt);
+    }
+    gx_release();
+    pica_present(scr, top_engine);
+    prof_mark(3, pt);
+}
+
+/* once, after the first gx_render (which decides whether the GPU draws the 3D) */
+static int gpu_compose_on(void) {
+    if (gpu_compose < 0) {
+        gpu_compose = nds_gpu_compose && !nds_capture_3d && gx_gpu_picture() && pica_compose_init();
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+                tile_at[y * 8 + x] = (u8)((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3));
+        if (nds_gpu_compose) nds_log("2D: %s", gpu_compose ? "composed by the GPU" : "the GPU composition cannot be used, CPU composition");
+    }
+    return gpu_compose;
+}
+#endif
+
 /* ------------------------------------------------------------------ boucle du fil de rendu */
 static u32 *back_top, *back_bottom;
 
@@ -822,12 +945,18 @@ static void render_once(void) {
         Eng b = {0, 0, snap.io + 0x1000, snap.pal + 0x400, snap.pal + 0x600, snap.bg_b, snap.obj_b, KB(128) - 1, KB(128) - 1, ext_b, snap.has_objext_b ? snap.objext_b : 0};
         u32 pow = *(const u16 *)(snap.io + 0x304);
         u32 *sa = (pow >> 15) ? back_top : back_bottom, *sb = (pow >> 15) ? back_bottom : back_top;
-        engine_output(&a, 0, k, w, h, margin, sa, color3d);
-        prof_mark(1, &pt);
-        engine_output(&b, 1, k, w, h, margin, sb, color3d);
-        prof_mark(2, &pt);
-        present_flip(w, h, snap.frame);
-        prof_mark(3, &pt);
+#ifdef __3DS__
+        if (gpu_compose_on()) compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt);
+        else
+#endif
+        {
+            engine_output(&a, 0, k, w, h, margin, sa, color3d);
+            prof_mark(1, &pt);
+            engine_output(&b, 1, k, w, h, margin, sb, color3d);
+            prof_mark(2, &pt);
+            present_flip(w, h, snap.frame);
+            prof_mark(3, &pt);
+        }
         if (++prof_n >= prof_every) {
             s64 us = os_time_freq() / 1000000;
             nds_log("profile: 3D %d us, engine A %d us, engine B %d us, flip %d us, 2D lines A %d us B %d us (%u frames)", (int)(prof_t[0] / us / prof_n),

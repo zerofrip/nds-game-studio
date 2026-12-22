@@ -365,7 +365,8 @@ static void launcher_thread(void *arg) {
     u16 last[8] = {0xFFFF};
     extern u32 nds_frame;
     extern volatile int pica_stage;
-    u32 seen_frame = 0, still = 0, calls_then = 0;
+    u32 seen_frame = 0, still = 0, calls_then = 0, pica_seen = 0;
+    extern volatile unsigned int pica_shown;
     while (!launcher_stop) {
         gspWaitForVBlank();
         if (launcher_stop) break;
@@ -406,17 +407,23 @@ static void launcher_thread(void *arg) {
             memcpy(last, packet, sizeof packet);
             in_push(packet, sizeof packet);
         }
-        if (!shm) continue;
-        ShmHeader *h = (ShmHeader *)shm;
-        if (h->seq == last_seq) continue;
-        last_seq = h->seq;
-        const u32 *frames = (const u32 *)(shm + SHM_HEADER);
-        u32 set = h->front & 1;
-        blit(frames + (set * 2 + 0) * FRAME_W * FRAME_H, gfxGetFramebuffer(GFX_TOP, GFX_LEFT, 0, 0), 400, 240);
-        blit(frames + (set * 2 + 1) * FRAME_W * FRAME_H, gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, 0, 0), 320, 240);
-        gfxFlushBuffers();
-        gfxSwapBuffers(); /* single-buffered: presents the framebuffers (needed at least once after gfxInit) */
-        shown++;
+        /* nds_gpu_compose: the render thread gives its frames to the screens itself (gx3d_pica.c pica_present) */
+        if (pica_shown != pica_seen) {
+            shown += pica_shown - pica_seen;
+            pica_seen = pica_shown;
+        } else {
+            if (!shm) continue;
+            ShmHeader *h = (ShmHeader *)shm;
+            if (h->seq == last_seq) continue;
+            last_seq = h->seq;
+            const u32 *frames = (const u32 *)(shm + SHM_HEADER);
+            u32 set = h->front & 1;
+            blit(frames + (set * 2 + 0) * FRAME_W * FRAME_H, gfxGetFramebuffer(GFX_TOP, GFX_LEFT, 0, 0), 400, 240);
+            blit(frames + (set * 2 + 1) * FRAME_W * FRAME_H, gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, 0, 0), 320, 240);
+            gfxFlushBuffers();
+            gfxSwapBuffers(); /* single-buffered: presents the framebuffers (needed at least once after gfxInit) */
+            shown++;
+        }
         u64 now = svcGetSystemTick();
         if (now - since >= 5ull * SYSCLOCK_ARM11) {
             char line[80];
