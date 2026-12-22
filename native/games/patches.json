@@ -5344,6 +5344,7 @@
   "lift_parts": 4,
   "mwcc_thumb_switch": true,
   "values": {
+   "nds_gpu_compose": "1",
    "nds_nvram": "1",
    "nds_gxfifo_irq": "1",
    "nds_tp_validity": "1",

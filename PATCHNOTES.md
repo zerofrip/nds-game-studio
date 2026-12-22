@@ -45,6 +45,8 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `FSFILE_Read` through a 512 KB block cache: through stdio each of the title music's small reads took about 13 ms,
   its stream thread took nearly all the game's time and the title's fade-in never ran. The title (logo, PRESS START)
   now shows.
+- Pokemon HeartGold (IPKE), 3DS: the 2D is composed by the GPU (`nds_gpu_compose`, as for Super Mario 64 DS).
+  Opening to the first menu: 137 to 287 frames shown in 5 seconds, 139 to 151 before; the screens look the same.
 - Pokemon Black 2 (IREO): the title's bottom screen (3D Kyurem) is a motion blur made with the display capture
   (the engine's image blended with the previous capture, 12/16 and 4/16, into the bank the screen shows).
   `nds_capture_blend` (IREO only, with `nds_capture_3d`) draws it on the PC-resolution image: the new image times
