@@ -36,6 +36,15 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   are painted layer by layer from the back instead of searching each pixel's two top layers (no pixel differed from
   the search on 852 464 checked lines). New 3DS, Yoshi in front of the castle: 146 to 166 frames shown in 5 seconds,
   95 to 104 before. With `--profile`, "flip" is now the GPU composition and "2D lines" include the texture writes.
+- Runtime, 3DS: games bigger than Super Mario 64 DS fit. The runtime's large drawing buffers (about 18 MB) are
+  allocated on the heap instead of sitting in the program image, which must end below the DS memory at 0x01FF0000
+  (`BIG` in `nitro.h`; unchanged on the PC). A ROM above 32 MB is read from the SD card when the game asks for it
+  instead of being loaded whole (`nds_rom_read`; Pokemon Black 2's ROM is 512 MB); smaller ROMs load as before. The
+  application heap is capped at libctru's 96 MB heap area: the installed libctru asked for more once the image got
+  small and stopped at start. Pokemon Black 2 (IREO) now plays its opening on a New 3DS (its title screen is still
+  black).
+- arm2c: an LDM/STM with base register pc and writeback (data decoded as code) no longer writes back to a constant;
+  the Pokemon Black 2 lift failed to compile on it.
 - Super Mario 64 DS (ASMP): two 3D fixes found by walking Yoshi to the castle door and comparing with an emulator
   (NooDS), each off for the other games:
   - `nds_cull_det`: the front/back test of a polygon is the sign of the determinant of its first three vertices'

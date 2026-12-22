@@ -35,6 +35,14 @@ OsFile os_file_create(const char *path);
 int os_file_write(OsFile f, const void *data, u32 size);
 void os_file_close(OsFile f);
 
+#ifdef __3DS__
+/* Zeroed heap memory for BIG (nitro.h), called before main; a failure is reported by main. */
+void *os_big_alloc(u32 size);
+/* ROM too big for memory (core.c load_file): opens the file and returns its size (0: not found); os_rom_read reads from it. */
+u32 os_rom_open(const char *path);
+void os_rom_read(void *dst, u32 pos, u32 size);
+#endif
+
 /* ------------------------------------------------------------------ processus */
 void os_exit(u32 code);
 /* Journal : ecrit sur la sortie d'erreur. */

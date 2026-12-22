@@ -18,7 +18,7 @@ static inline int interp_on(void) {
 #else
 #define MAX_POLYS 8192
 #endif
-static Poly polys[5][MAX_POLYS]; /* 3 listes qui tournent, la precedente pour l'interpolation, et l'image intermediaire */
+BIG(Poly, polys, 5, [MAX_POLYS]); /* 3 listes qui tournent, la precedente pour l'interpolation, et l'image intermediaire */
 static int poly_count[5];
 static int build = 0;
 static int swap_pending, swap_flags, render_flags;
@@ -502,7 +502,7 @@ typedef struct {
     u16 toon[32], edge[8];
     int vx1, vy1, vx2, vy2;
 } ListState;
-static ListState list_state[4];
+BIG(ListState, list_state, 4, );
 static int list_ready = 1, list_shown = 2, list_old = 3;
 #define LIST_MID 4
 static volatile int list_fresh;
@@ -634,7 +634,8 @@ typedef struct { u32 key, pal; const u32 *pixels; } TexEntry;
 static TexEntry tex_table[TEX_TABLE];
 static u32 *tex_arena;
 static u32 tex_used;
-static u8 seen_tex[4][KB(128)], seen_pal[6][KB(16)], seen_has_tex[4], seen_has_pal[6];
+BIG(u8, seen_tex, 4, [KB(128)]);
+static u8 seen_pal[6][KB(16)], seen_has_tex[4], seen_has_pal[6];
 
 static int same_words(const void *a, const void *b, u32 bytes) {
     const u32 *x = a, *y = b;
@@ -718,7 +719,7 @@ static u8 *id_buf;
 
 typedef struct { float sx, sy, iw, zw, rw, gw, bw, sw, tw; } SV;
 typedef struct { SV sv[10]; const u32 *texels; s32 tex_w, tex_h; u8 rep_s, rep_t, flip_s, flip_t, alpha_tex; } Prep;
-static Prep prep[MAX_POLYS];
+BIG(Prep, prep, MAX_POLYS, );
 static short prep_y0[MAX_POLYS], prep_y1[MAX_POLYS];
 static u32 toon8[32], edge8[8];
 typedef struct { int w, h, k, margin; const Poly *polys; int n; } Raster;

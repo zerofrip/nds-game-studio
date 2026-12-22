@@ -55,10 +55,23 @@ u32 nds_host2ds(const volatile void *p); /* verifie que p est dans la fenetre */
 /* plateforme : memoire, fichiers, fils, temps, son (os_win32.c ; macOS : os_posix.c, audio_coreaudio.c) */
 #include "os.h"
 
+/* Large runtime buffers. PC: static arrays. 3DS: allocated on the heap before main (constructor, os_big_alloc): the program
+ * image starts at 0x00100000 and must end below the DS memory at 0x01FF0000 (core.c reserve), and a large game's
+ * translated code (Pokemon Black 2: 26 MB) leaves no room for them there. The indexing code is the same for both:
+ * BIG(Poly, polys, 5, [MAX_POLYS]) is `static Poly polys[5][MAX_POLYS]` or `static Poly (*polys)[MAX_POLYS]`. */
+#ifdef __3DS__
+#define BIG(type, name, n, row) \
+    static type(*name) row; \
+    __attribute__((constructor)) static void name##_alloc(void) { name = os_big_alloc((u32)(n) * (u32)sizeof *name); }
+#else
+#define BIG(type, name, n, row) static type name[n] row
+#endif
+
 /* core.c */
 extern u32 nds_cpsr;
 extern u8 *nds_rom;
 extern u32 nds_rom_size;
+void nds_rom_read(void *dst, u32 pos, u32 size); /* core.c: from nds_rom, or from the file on the 3DS (load_file) */
 extern u32 nds_frame;
 void nds_log(const char *fmt, ...);
 void nds_fatal(const char *fmt, ...);

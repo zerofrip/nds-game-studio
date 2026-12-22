@@ -470,9 +470,30 @@ static void reserve(u32 addr, u32 size) {
     if (p != (void *)DS(addr)) nds_fatal("memoire DS indisponible a %x", addr);
 }
 
+#ifdef __3DS__
+/* a ROM above this size stays on the SD card (Pokemon Black 2: 512 MB, the heap is about 90 MB): nds_rom is 0 and
+ * nds_rom_read reads the file; smaller ROMs are loaded whole as before */
+#define ROM_IN_MEMORY (32u << 20)
+#endif
+
 static void load_file(const char *path) {
+#ifdef __3DS__
+    u32 n = os_rom_open(path);
+    if (n > ROM_IN_MEMORY) {
+        nds_rom_size = n;
+        nds_log("rom %u Mo : lue sur la carte SD a la demande", n >> 20);
+        return;
+    }
+#endif
     nds_rom = os_file_load(path, &nds_rom_size);
     if (!nds_rom) nds_fatal("rom introuvable : %s", path);
+}
+
+void nds_rom_read(void *dst, u32 pos, u32 size) {
+#ifdef __3DS__
+    if (!nds_rom) { os_rom_read(dst, pos, size); return; }
+#endif
+    nds_copy(dst, nds_rom + pos, size);
 }
 
 /* decompression BLZ de arm9 (identique au MIi_UncompressBackward du SDK, faite ici car le module charge avant _start) */
@@ -497,9 +518,10 @@ static void blz_uncompress(u32 end) {
 extern const u32 nds_build_info_offset;
 
 static void load_arm9(void) {
-    u8 *h = nds_rom;
+    u8 h[0x170];
+    nds_rom_read(h, 0, 0x170);
     u32 off = *(u32 *)(h + 0x20), ram = *(u32 *)(h + 0x28), size = *(u32 *)(h + 0x2C);
-    nds_copy(DS(ram), nds_rom + off, size);
+    nds_rom_read(DS(ram), off, size);
     nds_copy(DS(0x027FFE00u), h, 0x170); /* en-tete de carte, lu par le SDK pour la FAT */
     u32 *info = (u32 *)DS(ram + nds_build_info_offset);
     if (info[5]) {

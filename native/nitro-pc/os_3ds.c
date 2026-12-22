@@ -36,6 +36,10 @@
 #define ARGS_PATH "sdmc:/nds2cia/args.txt"
 
 static FILE *log_file;
+static unsigned long big_failed; /* bytes of BIG buffers that could not be allocated (os_big_alloc) */
+static FILE *rom_file; /* ROM read on demand (os_rom_open) */
+static char rom_path[256];
+static LightLock rom_lock; /* the game thread and the card interrupt path */
 static LightLock log_lock; /* os_stderr_write runs on every thread; os_exit closes the file */
 static Handle proc;
 
@@ -43,6 +47,35 @@ static Handle proc;
  * heap only holds the framebuffers and the sound buffers here, the DS memory and the ROM go to the heap */
 uint32_t __ctru_linear_heap_size = 8u << 20;
 extern uint32_t __ctru_heap_size;
+
+/* libctru's __system_allocateHeaps (weak) with the application heap capped at the heap area (0x08000000-0x0E000000, 96 MB),
+ * as newer libctru does: the installed one asks for all the free memory minus the linear heap, which fails (svcBreak) once
+ * the program image is small enough to leave more than 96 MB (SM64DS since the BIG buffers left the image, nitro.h).
+ * What is left over goes to the linear heap. */
+extern char *fake_heap_start, *fake_heap_end;
+extern uint32_t __ctru_heap, __ctru_linear_heap;
+void __system_allocateHeaps(void) {
+    Handle reslimit = 0;
+    if (R_FAILED(svcGetResourceLimit(&reslimit, CUR_PROCESS_HANDLE))) svcBreak(USERBREAK_PANIC);
+    int64_t max_commit = 0, cur_commit = 0;
+    ResourceLimitType type = RESLIMIT_COMMIT;
+    svcGetResourceLimitLimitValues(&max_commit, reslimit, &type, 1);
+    svcGetResourceLimitCurrentValues(&cur_commit, reslimit, &type, 1);
+    svcCloseHandle(reslimit);
+    uint32_t remaining = (uint32_t)(max_commit - cur_commit) & ~0xFFFu;
+    if (remaining < __ctru_linear_heap_size) svcBreak(USERBREAK_PANIC);
+    uint32_t heap = remaining - __ctru_linear_heap_size;
+    if (heap > OS_HEAP_AREA_END - OS_HEAP_AREA_BEGIN) heap = OS_HEAP_AREA_END - OS_HEAP_AREA_BEGIN;
+    __ctru_heap_size = heap;
+    __ctru_linear_heap_size = remaining - heap;
+    if (R_FAILED(svcControlMemory(&__ctru_heap, OS_HEAP_AREA_BEGIN, 0, heap, MEMOP_ALLOC, MEMPERM_READ | MEMPERM_WRITE)))
+        svcBreak(USERBREAK_PANIC);
+    if (R_FAILED(svcControlMemory(&__ctru_linear_heap, 0, 0, __ctru_linear_heap_size, MEMOP_ALLOC_LINEAR, MEMPERM_READ | MEMPERM_WRITE)))
+        svcBreak(USERBREAK_PANIC);
+    mappableInit(OS_MAP_AREA_BEGIN, OS_MAP_AREA_END);
+    fake_heap_start = (char *)__ctru_heap;
+    fake_heap_end = fake_heap_start + heap;
+}
 
 /* ------------------------------------------------------------------ launcher thread (frames out, keys in) */
 static void launcher_thread(void *arg);
@@ -63,6 +96,13 @@ int main(void) {
     svcDuplicateHandle(&proc, CUR_PROCESS_HANDLE);
     if (log_file) fprintf(log_file, "nds2cia: heap %lu KB, linear heap %lu KB, application memory %lu KB\n",
                           __ctru_heap_size >> 10, __ctru_linear_heap_size >> 10, osGetMemRegionSize(MEMREGION_APPLICATION) >> 10);
+    if (big_failed) {
+        if (log_file) fprintf(log_file, "nds2cia: not enough memory for the runtime's buffers (%lu KB asked)\n", big_failed >> 10);
+        if (log_file) fclose(log_file);
+        gfxExit();
+        return 3;
+    }
+    LightLock_Init(&rom_lock);
     LightEvent_Init(&in_event, RESET_ONESHOT);
     int32_t prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
@@ -73,6 +113,14 @@ int main(void) {
 }
 
 /* ------------------------------------------------------------------ memory */
+/* BIG buffers (nitro.h): constructors, before main; main reports a failure once the log is open */
+void *os_big_alloc(u32 size) {
+    void *p = memalign(0x1000, size);
+    if (p) memset(p, 0, size);
+    else big_failed += size;
+    return p;
+}
+
 #define MIRROR_LIMIT 0x08000000u
 
 void *os_mem_alloc(void *want, u32 size) {
@@ -145,6 +193,29 @@ u32 os_file_read(const char *path, void *buf, u32 max) {
     }
     GAME_AT("game code");
     return got;
+}
+
+/* ROM too big for memory (core.c load_file): opened on the first read, kept open */
+u32 os_rom_open(const char *path) {
+    struct stat st;
+    if (stat(path, &st) || st.st_size <= 0 || (unsigned long long)st.st_size > 0xFFFFFFFFull) return 0;
+    snprintf(rom_path, sizeof rom_path, "%s", path);
+    return (u32)st.st_size;
+}
+
+void os_rom_read(void *dst, u32 pos, u32 size) {
+    GAME_AT("os_rom_read");
+    LightLock_Lock(&rom_lock);
+    if (!rom_file) {
+        rom_file = fopen(rom_path, "rb");
+        if (!rom_file) nds_fatal("rom introuvable : %s", rom_path);
+        setvbuf(rom_file, 0, _IOFBF, 0x10000); /* the game's small reads (FAT, headers) come from the buffer */
+    }
+    u32 got = 0;
+    if (!fseek(rom_file, (long)pos, SEEK_SET)) got = fread(dst, 1, size, rom_file);
+    LightLock_Unlock(&rom_lock);
+    if (got != size) nds_fatal("lecture de la rom impossible : %x + %x (%x lus)", pos, size, got);
+    GAME_AT("game code");
 }
 
 OsFile os_file_create(const char *path) {

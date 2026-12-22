@@ -454,7 +454,7 @@ static int card_rom_read(void) {
     u32 blocks = (REG32(IO + 0x1A4) >> 24) & 7;
     u32 size = blocks == 7 ? 4 : blocks ? 0x100u << blocks : 0;
     if (pos + size > nds_rom_size) nds_fatal("lecture de carte hors de la rom : %x + %x", pos, size);
-    nds_copy(DS(REG32(IO + 0xB4 + channel * 12)), nds_rom + pos, size);
+    nds_rom_read(DS(REG32(IO + 0xB4 + channel * 12)), pos, size);
     if (nds_cb.rom_read) nds_mods_rom_read(pos, size, DS(REG32(IO + 0xB4 + channel * 12)));
     REG32(IO + 0x1A4) &= 0x7F7FFFFFu;
     if (REG8(IO + 0x1A1) & 0x40) io_raise(1u << 19);

@@ -9,7 +9,7 @@
 #define KB(n) ((n) * 1024u)
 static const u32 bank_size[9] = {KB(128), KB(128), KB(128), KB(128), KB(64), KB(16), KB(16), KB(32), KB(16)};
 static const u32 lcdc_addr[9] = {0x06800000, 0x06820000, 0x06840000, 0x06860000, 0x06880000, 0x06890000, 0x06894000, 0x06898000, 0x068A0000};
-static u8 bank_store[9][KB(128)];
+BIG(u8, bank_store, 9, [KB(128)]);
 static u32 bank_cpu[9];   /* adresse CPU (DS) actuelle de la banque, 0 si aucune */
 static u8 bank_cnt[9];
 static u8 *tex_slot[4];
@@ -123,7 +123,7 @@ extern const u32 nds_gpu_compose;
 #else
 #define SNAP_HAND_OVER 0
 #endif
-static Snapshot snap_buf[2];
+BIG(Snapshot, snap_buf, 2, );
 static int snap_cur; /* the one the render thread draws */
 #define snap (snap_buf[snap_cur])
 static volatile int worker_busy;
@@ -844,8 +844,10 @@ void gfx_parallel(BandFn fn, void *arg) {
 #else
 #define MAX_F 4
 #endif
-static u32 raw[2][256 * 192];
-static u32 fine_a[2][256 * MAX_F * 192 * MAX_F], fine_b[2][256 * 2 * 192 * 2], raw_seen[2][256 * 192];
+BIG(u32, raw, 2, [256 * 192]);
+BIG(u32, fine_a, 2, [256 * MAX_F * 192 * MAX_F]);
+BIG(u32, fine_b, 2, [256 * 2 * 192 * 2]);
+BIG(u32, raw_seen, 2, [256 * 192]);
 static int fine_seen[2];
 static u8 to8[32];
 
