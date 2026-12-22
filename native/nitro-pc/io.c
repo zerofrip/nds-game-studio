@@ -10,6 +10,7 @@ u32 nds_frame;
 static s64 freq, t0;
 static u32 if_state;
 static u32 line_prev;
+static u64 vblank_raised; /* nds_vblank_line: the time the last VBlank was handed to the game */
 static int in_irq;
 
 static struct { u32 reload, ctrl; u64 start; u64 next; } tm[4];
@@ -168,11 +169,25 @@ void io_poll(void) {
         arm7_tick();
         next_vblank += PERIOD;
         if (next_vblank <= now) next_vblank = now + PERIOD; /* en retard : pas de rattrapage */
+        extern const u32 nds_vblank_line;
+        if (nds_vblank_line) { /* not past the next VBlank (a frame late): that one runs at the next poll */
+            u64 t = cycles64();
+            vblank_raised = now = t < next_vblank ? t : next_vblank;
+        }
     }
     /* ligne courante, d'apres le prochain VBlank */
     u64 to_vblank = next_vblank - now;
     u32 back = (u32)(to_vblank * LINES / PERIOD);
     u32 line = (VISIBLE + LINES - (back % LINES)) % LINES;
+    /* nds_vblank_line (Pokemon Black 2): the work above (snapshot, presentation) takes milliseconds on the 3DS, so the
+     * VBlank handler would read a line well past 192; the game's VBlank tasks that only run on lines 192-200 (MCSS
+     * sprite loading) then never run. The VBlank lines are counted from the moment the interrupt was raised instead:
+     * never more than the time-based line, and the visible lines are unchanged. */
+    extern const u32 nds_vblank_line;
+    if (nds_vblank_line && line >= VISIBLE && now >= vblank_raised) {
+        u64 since = (now - vblank_raised) * LINES / PERIOD;
+        if (VISIBLE + since < line) line = VISIBLE + (u32)since;
+    }
     u32 target = ((stat >> 8) & 0xFF) | ((stat & 0x80) << 1);
     if ((stat & 0x20) && line != line_prev) {
         int crossed = line_prev <= line ? (target > line_prev && target <= line) : (target > line_prev || target <= line);

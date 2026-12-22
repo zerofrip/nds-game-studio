@@ -52,6 +52,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `nds_capture_blend` (IREO only, with `nds_capture_3d`) draws it on the PC-resolution image: the new image times
   EVA plus the previous one times EVB. A capture asked on a frame the runtime does not draw goes to the next drawn
   one (the game asks every few frames, about every other frame is drawn). Before, the bank's raw content showed.
+- Pokemon Black 2 (IREO), 3DS: the intro's Professor Juniper and Minccino (MCSS sprites) now show. The game loads a
+  sprite's texture in a VBlank task that only runs when VCOUNT is on lines 192-200; the runtime's line comes from the
+  clock, and on the 3DS the VBlank work done before the interrupt (snapshot, presentation) takes long enough that the
+  handler always read a later line, so the sprite was never loaded and never drawn. `nds_vblank_line` (IREO only)
+  counts the VBlank lines from the moment the interrupt is raised; the line is never later than the clock's and the
+  visible lines are unchanged. Before, the professor showed only when a slower frame happened to move the timing.
 - arm2c: an LDM/STM with base register pc and writeback (data decoded as code) no longer writes back to a constant;
   the Pokemon Black 2 lift failed to compile on it.
 - Super Mario 64 DS (ASMP): two 3D fixes found by walking Yoshi to the castle door and comparing with an emulator
