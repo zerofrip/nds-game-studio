@@ -36,7 +36,17 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   are painted layer by layer from the back instead of searching each pixel's two top layers (no pixel differed from
   the search on 852 464 checked lines). New 3DS, Yoshi in front of the castle: 146 to 166 frames shown in 5 seconds,
   95 to 104 before. With `--profile`, "flip" is now the GPU composition and "2D lines" include the texture writes.
-- Super Mario 64 DS (ASMP), 3DS: about 60 frames shown per second in gameplay (295 to 298 in 5 seconds, 146 to 166
+- Super Mario 64 DS (ASMP): two 3D fixes found by walking Yoshi to the castle door and comparing with an emulator
+  (NooDS), each off for the other games:
+  - `nds_cull_det`: the front/back test of a polygon is the sign of the determinant of its first three vertices'
+    (x, y, w), as on the DS. The old test corrected the sign by the product of the w values; for a polygon that
+    reaches behind the camera (some w < 0) it then came out the wrong way, and the ground in front of the camera
+    was dropped: the moat's water, drawn under it, showed at Yoshi's feet at the start.
+  - `nds_3d_bright`: a brightness change (BLDCNT modes 2 and 3) with the 3D as first target is drawn as white or
+    black over the 3D by BLDY/16 (the colour over the 3D of the composition). The game darkens the 3D inside a window
+    behind its message text ("You need a key to open this door."); the box was missing.
+- Super Mario 64 DS (ASMP), 3DS: about 60 frames shown per second
+ in gameplay (295 to 298 in 5 seconds, 146 to 166
   before). With `nds_gpu_compose`:
   - the game takes a snapshot at each VBlank into a second buffer while the render thread draws the first, and the
     render thread goes on at once with the newest one. The game's VBlanks come 12 to 20 ms apart, so a frame drawn in

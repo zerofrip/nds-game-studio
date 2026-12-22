@@ -185,6 +185,8 @@ static int clip_poly(Vtx *a, int n) {
     return na > 10 ? 10 : na;
 }
 
+extern const u32 nds_cull_det; /* per game (games/patches.json): the DS's front/back test, emit_poly */
+
 static void emit_poly(const Vtx *in, int n) {
     Vtx a[12];
     int na = n;
@@ -202,7 +204,15 @@ static void emit_poly(const Vtx *in, int n) {
         strip_flip = !strip_flip;
     }
     /* face cachee */
-    {
+    if (nds_cull_det) {
+        /* the DS's test: the sign of the determinant of the first three vertices' (x, y, w), as it is - also for a
+         * polygon that reaches behind the camera (w < 0 at some vertex), where the correction below turns it the
+         * wrong way and drops it; 0 is neither side and is kept */
+        float d = a[0].w * (a[1].x * a[2].y - a[2].x * a[1].y) - a[1].w * (a[0].x * a[2].y - a[2].x * a[0].y) +
+                  a[2].w * (a[0].x * a[1].y - a[1].x * a[0].y);
+        if (d > 0 && !(cur_attr & 0x80)) return;
+        if (d < 0 && !(cur_attr & 0x40)) return;
+    } else {
         float ax = a[1].x * a[0].w - a[0].x * a[1].w, ay = a[1].y * a[0].w - a[0].y * a[1].w;
         float bx = a[2].x * a[0].w - a[0].x * a[2].w, by = a[2].y * a[0].w - a[0].y * a[2].w;
         float area = ax * by - ay * bx;

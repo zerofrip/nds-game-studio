@@ -588,6 +588,7 @@ static inline u16 darken(u16 c, u32 evy) {
 /* nds_capture_3d (Zoo Tycoon DS) : capture (DISPCAPCNT) de la source A seule, 256x192, dans la banque que le mode 2 affiche ;
  * renvoie 1 pour la 3D seule (bit 24), 2 pour l'image du moteur principal (2D + 3D), 0 sinon */
 extern const u32 nds_capture_3d;
+extern const u32 nds_3d_bright; /* per game (games/patches.json): brightness changes on the 3D (lines) */
 static int capture_shown(const Eng *e) {
     u32 cap = *(const u32 *)(e->io + 0x64);
     if (!(cap >> 31) || ((cap >> 29) & 3) != 0 || ((cap >> 20) & 3) != 3 || ((cap >> 18) & 3) != 0
@@ -732,6 +733,13 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
                 if (found == 0) { c1 = L->obj[x]; l1 = 4; } else { c2 = L->obj[x]; l2 = 4; }
             }
             if (c1 == PIX3D) {
+                /* nds_3d_bright: a brightness change with the 3D as first target, where the window lets effects
+                 * through (Super Mario 64 DS darkens the 3D behind its message text so): white or black over the
+                 * 3D by bldy/16 - the colour over the 3D of compose_rows and the GPU composition */
+                if (nds_3d_bright && (mask & 32) && (bldcnt & 1) && bm >= 2 && bldy) {
+                    out[x] = PIXEL(bm == 2 ? 0x7FFF : 0, K_OVER, bldy);
+                    continue;
+                }
                 /* la 3D devant : sa transparence laisse voir la couche suivante */
                 out[x] = PIXEL(c2 == PIX3D ? backdrop : c2, K_3D, 0);
                 continue;
