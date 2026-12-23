@@ -97,6 +97,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   the camera (a vertex with w < 0), and the default front/back test, which corrects the sign for such a polygon,
   dropped it as a back face. IREO now uses the DS's own test (`nds_cull_det`, already used by Super Mario 64 DS).
   Checked on the console: the battle ground is whole and the field is unchanged.
+- Pokemon Black 2 (IREO), 3DS: battles are drawn faster (about 150 frames shown in 5 seconds instead of 138). The
+  battle screen blends one layer over the others, which sent every pixel of the top screen through the
+  search for its two top layers. Without a window, every layer shows everywhere, so `nds_blend_paint` (IREO only)
+  paints the two top layers layer by layer instead; checked on the console against the search: the same layers for
+  84 million pixels.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

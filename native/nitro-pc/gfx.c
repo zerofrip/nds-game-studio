@@ -589,6 +589,7 @@ static inline u16 darken(u16 c, u32 evy) {
  * renvoie 1 pour la 3D seule (bit 24), 2 pour l'image du moteur principal (2D + 3D), 0 sinon */
 extern const u32 nds_capture_3d;
 extern const u32 nds_3d_bright; /* per game (games/patches.json): brightness changes on the 3D (lines) */
+extern const u32 nds_blend_paint; /* per game (games/patches.json): the two top layers painted, without a window (lines) */
 /* nds_capture_blend (Pokemon Black 2's title, motion blur): also source A blended with source B = the displayed bank itself,
  * (A x EVA + B x EVB) / 16, done on the PC-resolution image (engine_output); returns 3 when A is the 3D alone, 4 when A is
  * the engine's image (2D + 3D) */
@@ -665,6 +666,11 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
     /* no window, no second target, no brightness change: a pixel is its top layer (or the 3D over the layer below
      * it), as the search below finds it - the layers are painted from the back, the 3D marks what it covers */
     int paint = e->paint && !((e->dispcnt >> 13) & 7) && !((bldcnt >> 8) & 0x3F) && (bm < 2 || !(bldcnt & 0x3F) || !bldy);
+    /* nds_blend_paint (Pokemon Black 2's battle: alpha blending, no window): every layer shows everywhere, so the two
+     * top layers of a pixel - those the search below finds - are painted from the back, a layer at a time */
+    int paint2 = !paint && nds_blend_paint && e->paint && !((e->dispcnt >> 13) & 7);
+    u16 pc1[paint2 ? 256 : 1], pc2[paint2 ? 256 : 1];
+    u8 pl1[paint2 ? 256 : 1], pl2[paint2 ? 256 : 1];
     for (int y = y0; y < y1; y++) {
         u32 cnts[4], prio[4];
         int on[4];
@@ -711,6 +717,27 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
             continue;
         }
         compute_windows(e, y);
+        if (paint2) {
+            for (int x = 0; x < 256; x++) { pc1[x] = pc2[x] = backdrop; pl1[x] = pl2[x] = 5; }
+            for (int p = 3; p >= 0; p--) {
+                for (int n = 3; n >= 0; n--) {
+                    if (!on[n] || prio[n] != (u32)p) continue;
+                    const u16 *bg = L->bg[n];
+                    for (int x = 0; x < 256; x++) {
+                        u16 c = bg[x];
+                        if (c == NOPIX) continue;
+                        pc2[x] = pc1[x]; pl2[x] = pl1[x];
+                        pc1[x] = c; pl1[x] = (u8)n;
+                    }
+                }
+                if ((L->oprio >> p) & 1)
+                    for (int x = 0; x < 256; x++)
+                        if (L->obj[x] != NOPIX && L->prio[x] == p) {
+                            pc2[x] = pc1[x]; pl2[x] = pl1[x];
+                            pc1[x] = L->obj[x]; pl1[x] = 4;
+                        }
+            }
+        }
         /* the shown backgrounds, by priority then number: the order in which a pixel looks for its two top layers */
         int order[4], nl = 0;
         for (u32 p = 0; p < 4; p++)
@@ -722,6 +749,10 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
             int l1 = 5, l2 = 5;
             u32 mask = L->mask[x];
             int found = 0;
+            if (paint2) {
+                c1 = pc1[x]; c2 = pc2[x]; l1 = pl1[x]; l2 = pl2[x];
+                goto picked;
+            }
             u32 op = L->obj[x] != NOPIX && (mask & 16) ? L->prio[x] : 4; /* 4: no object, or already taken */
             for (int j = 0; j < nl; j++) {
                 int n = order[j];
@@ -738,6 +769,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
             if (found < 2 && op < 4) {
                 if (found == 0) { c1 = L->obj[x]; l1 = 4; } else { c2 = L->obj[x]; l2 = 4; }
             }
+        picked:
             if (c1 == PIX3D) {
                 /* nds_3d_bright: a brightness change with the 3D as first target, where the window lets effects
                  * through (Super Mario 64 DS darkens the 3D behind its message text so): white or black over the
