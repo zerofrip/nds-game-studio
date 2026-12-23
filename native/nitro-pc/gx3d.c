@@ -379,8 +379,12 @@ static void exec_cmd(u32 cmd, const u32 *p) {
         raw_s = (s16)p[0];
         raw_t = (s16)(p[0] >> 16);
         if ((cur_tex >> 30) == 1) {
-            cur_s = (s32)(((s64)raw_s * tex.m[0] + (s64)raw_t * tex.m[4] + (s64)16 * tex.m[8] + (s64)16 * tex.m[12]) >> 12);
-            cur_t = (s32)(((s64)raw_s * tex.m[1] + (s64)raw_t * tex.m[5] + (s64)16 * tex.m[9] + (s64)16 * tex.m[13]) >> 12);
+            /* nds_texmtx_trans (Pokemon Black 2: the clouds on the water): the matrix's last two rows are added as they
+             * are, (S T 1/16 1/16) with S, T in 1/16 texel (as NooDS, melonDS); without it, 16 times (a scroll 16x faster) */
+            extern const u32 nds_texmtx_trans;
+            s64 k = nds_texmtx_trans ? 1 : 16;
+            cur_s = (s32)(((s64)raw_s * tex.m[0] + (s64)raw_t * tex.m[4] + k * tex.m[8] + k * tex.m[12]) >> 12);
+            cur_t = (s32)(((s64)raw_s * tex.m[1] + (s64)raw_t * tex.m[5] + k * tex.m[9] + k * tex.m[13]) >> 12);
         } else {
             cur_s = raw_s;
             cur_t = raw_t;

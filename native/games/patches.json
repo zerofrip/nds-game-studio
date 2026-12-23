@@ -5649,6 +5649,7 @@
    "nds_cull_det": "1",
    "nds_blend_paint": "1",
    "nds_engine_split": "1",
+   "nds_texmtx_trans": "1",
    "nds_thread_stack": "256"
   },
   "stubs": {

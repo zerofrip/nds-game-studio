@@ -110,6 +110,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - Pokemon Black 2 (IREO), 3DS: with `nds_engine_split`, both screens' 2D lines are now drawn before the 3D. The 3D
   stage waited about 4 ms for the GPU to end the last frame; the lines of engine A fill that time. Checked on the
   console: about 208 frames shown in 5 seconds in battle (193 before) and about 235 on the field (228 before).
+- Pokemon Black 2 (IREO): the clouds reflected on the water no longer race. With the texture matrix applied to the
+  texture coordinates (TEXCOORD, mode 1), the runtime added the matrix's translation 16 times; the DS adds it once
+  ((S T 1/16 1/16) with S, T in 1/16 texel, as NooDS and melonDS do), so a scrolling texture moved 16 times too fast.
+  `nds_texmtx_trans` (IREO only) adds it once; the other games are unchanged.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks
