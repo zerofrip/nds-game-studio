@@ -5633,6 +5633,7 @@
   "mwcc_thumb_switch": true,
   "entry_first": true,
   "msr_apsr": true,
+  "sub_modes": true,
   "values": {
    "nds_stack_reuse": "1",
    "nds_nvram": "1",

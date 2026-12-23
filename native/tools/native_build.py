@@ -377,7 +377,7 @@ def lift_multi(lifter, game, names, to_lift, plan):
             bodies.append(lifter.lift(name, addr, thumb))
             for sub_addr, sub_name in list(lifter.new_subs.items()):
                 if (ctx, sub_addr) not in done:
-                    queue.append((ctx, sub_addr, sub_name, thumb))
+                    queue.append((ctx, sub_addr, sub_name, lifter.sub_is_thumb(sub_addr, thumb)))
         # un appelant d'aiguillage qui lit les drapeaux : chaque candidat doit les rendre
         for addr, nums in owners.items():
             if len(nums) > 1 and glob[addr] in lifter.flag_funcs:
@@ -659,6 +659,7 @@ def main():
     lifter.mwcc_thumb_switch = bool(patches.get("mwcc_thumb_switch"))
     lifter.entry_first = bool(patches.get("entry_first"))
     lifter.msr_apsr = bool(patches.get("msr_apsr"))
+    lifter.sub_modes = bool(patches.get("sub_modes"))
     plan = overlay_plan(game) if multi else None
     protos = set()
     if multi:
@@ -679,7 +680,7 @@ def main():
             bodies.append(lifter.lift(name, addr, thumb))
             for sub_addr, sub_name in list(lifter.new_subs.items()):
                 if sub_addr not in done:
-                    queue.append((sub_addr, sub_name, thumb))
+                    queue.append((sub_addr, sub_name, lifter.sub_is_thumb(sub_addr, thumb)))
         if len(lifter.flag_funcs) + len(lifter.gosub_funcs) == before:
             break
     print("fonctions a retour par drapeaux :", " ".join(sorted(lifter.flag_funcs))[:600])

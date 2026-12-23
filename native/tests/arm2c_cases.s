@@ -222,3 +222,18 @@ t_msrf:                     @ 1 when bit 29 (C) of r0 is set, else 2: msr cpsr_f
     movcc r0, #2
     bx lr
     .size t_msrf, .-t_msrf
+
+    .org 0x490
+    .thumb
+    .globl t_blxsub
+    .thumb_func
+t_blxsub:                   @ r0 + 2 * r1 by an ARM routine without a symbol (a lifted sub_), reached from Thumb by blx
+    push {lr}
+    blx .Larm_dbl
+    pop {pc}
+    .arm
+    .align 2
+.Larm_dbl:
+    add r0, r0, r1, lsl #1
+    bx lr
+    .size t_blxsub, .-t_blxsub

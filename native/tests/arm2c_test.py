@@ -53,6 +53,7 @@ CASES = [
     ("t_badd", 0x460, False, "0000a0e1010080e01eff2fe1"),
     ("t_bsub", 0x46c, False, "001061e2fbffffea"),
     ("t_msrf", 0x474, False, "0010a0e101f028e10100a0230200a0331eff2fe1"),
+    ("t_blxsub", 0x490, True, "00b500f002e800bd810080e01eff2fe1"),
 ]
 # --- fin des CASES ---
 
@@ -138,14 +139,23 @@ def lift():
     lifter.hook_all = True  # comme native_build.py : chaque fonction passe par HOOK_ENTRY
     lifter.entry_first = True  # games key "entry_first": t_bsub starts below its entry (t_badd's body)
     lifter.msr_apsr = True  # games key "msr_apsr": t_msrf's msr cpsr_f sets the flags
+    lifter.sub_modes = True  # games key "sub_modes": t_blxsub's ARM routine is lifted as ARM
     lifter.insn_hooks = {BASE + 0x0e8: 0}  # t_smax, avant bx lr : accroche a une instruction (NDS_INSN)
     for _ in range(4):  # comme native_build.py : drapeaux et sous-routines se decouvrent au fil des passes
         before = len(lifter.flag_funcs) + len(lifter.gosub_funcs)
         lifter.unhandled = []
         bodies = {f[0]: lifter.lift(f[0], a, f[2]) for a, f in sorted(funcs.items())}
+        # routines without a symbol (sub_), as native_build.py lifts them: t_blxsub's ARM routine
+        done = set(funcs)
+        for _ in range(4):
+            for sa, sn in sorted(lifter.new_subs.items()):
+                if sa not in done:
+                    done.add(sa)
+                    caller = max(f for f in funcs if f < sa)
+                    bodies[sn] = lifter.lift(sn, sa, lifter.sub_is_thumb(sa, funcs[caller][2]))
         if len(lifter.flag_funcs) + len(lifter.gosub_funcs) == before:
             break
-    if lifter.unhandled or lifter.new_subs:
+    if lifter.unhandled or set(lifter.new_subs.values()) - set(bodies):
         sys.exit("traduction incomplete : %s %s" % (lifter.unhandled, lifter.new_subs))
     bodies[None] = lifter.hook_table()
     return funcs, bodies
@@ -183,7 +193,10 @@ def write_sources(out, funcs, bodies):
     lines = [arm2c.PRELUDE]
     # host, et les entrees HOOK_ENTRY (assembleur) des fonctions traduites
     lines += ["extern u64 %s();" % n for _, n, _ in every]
+    subs = sorted(n for n in bodies if n and n.startswith("sub_"))  # routines without a symbol (t_blxsub)
+    lines += ["extern u64 %s();" % n for n in subs]
     lines += [bodies[n] for _, n, _ in every if n in bodies]
+    lines += [bodies[n] for n in subs]
     lines.append(bodies[None])
     lines.append("const struct { u32 arm; void *x86; } nds_fn_table[] = {")
     lines += ["  {0x%08xu, (void *)%s}," % (a, n) for a, n, _ in every]

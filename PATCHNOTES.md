@@ -122,6 +122,15 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   writes `apsr_nzcvq` and the translator took for a write of the mode bits, so the flags were lost and `y < 0` was
   never true (game key `msr_apsr`). Both keys are set for IREO only; Super Mario 64 DS and HeartGold have the same
   code and keep the old translation until they are tested.
+- Translator test on a real game: `native/tests/lift_diff.py --recipe ... --rom ...` runs each function of the main
+  module on random arguments twice, as the original ARM code under Unicorn and as the lifted C, from the same memory,
+  and lists the functions whose result, flags or written memory differ (needs `pip install unicorn`; its output comes
+  from the rom and stays out of the repository). On Pokemon Black 2 it found the error below.
+- Pokemon Black 2 (IREO): a routine without a name that the translator finds through a call was translated in its
+  caller's instruction set. Reached from Thumb code by `blx`, the ARM body of the 64-bit division (`_ll_sdiv`,
+  `_ull_mod`) was read as Thumb in overlays 12, 182, 186, 204 and 268, and three SDK routines near the microphone
+  and cartridge code were read in the wrong set the other way round. Game key `sub_modes` (IREO only): the routine takes the instruction set its call
+  gives.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

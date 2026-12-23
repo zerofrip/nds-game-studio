@@ -191,6 +191,11 @@ class Lifter:
         # game key "msr_apsr": capstone prints msr cpsr_f as "apsr_nzcvq", which was read as the control field (mode
         # bits written, flags dropped); mwcc's float compares (_fls, _fgr...) return their result this way
         self.msr_apsr = False
+        # game key "sub_modes": a routine without a symbol (sub_) is lifted in the instruction set its first call
+        # gives (blx switches it, bl and b keep it, a code pointer has the Thumb bit), not in its caller's: a Thumb
+        # function calling mwcc's ARM _ll_sdiv body by blx had it decoded as Thumb (sub_is_thumb)
+        self.sub_modes = False
+        self.sub_thumb = {}
         self.eh_end_catch = None  # adresse de __end_catch : le jeu lance de vraies exceptions C++ (NDS_EH du PRELUDE)
         self.hook_all = False  # chaque fonction traduite passe par HOOK_ENTRY : un mod peut la remplacer
         self.hooked = {}  # (adresse, nom) -> (nom, k) : nds_hook_slot[k] de la fonction (deux overlays peuvent avoir la meme adresse)
@@ -202,7 +207,7 @@ class Lifter:
             return None
         return next((self.th if thumb else self.arm).disasm(raw, addr, 1), None)
 
-    def call_name(self, addr):
+    def call_name(self, addr, thumb=None):
         addr &= ~1
         if addr in self.symbols:
             return self.symbols[addr]
@@ -210,7 +215,16 @@ class Lifter:
         if name is None:
             name = "%ssub_%08x" % (self.sub_prefix, addr)
             self.new_subs[addr] = name
+        if thumb is not None:
+            self.sub_thumb.setdefault((self.sub_prefix, addr), thumb)
         return name
+
+    def sub_is_thumb(self, addr, default):
+        """Instruction set of the routine without a symbol at addr (new_subs): with "sub_modes", the one its calls
+        gave (call_name), else default, the caller's."""
+        if not self.sub_modes:
+            return default
+        return self.sub_thumb.get((self.sub_prefix, addr & ~1), default)
 
     def is_entry(self, addr):
         return (addr & ~1) in self.symbols or (addr & ~1) in self.new_subs
@@ -446,7 +460,7 @@ class Lifter:
         value = int.from_bytes(raw, "little")
         if addr in self.code_ptr:
             # adresse ARM telle quelle (bit Thumb compris) ; call_name fait traduire la fonction visee
-            return "0x%xu /* &%s */" % (value, self.call_name(value))
+            return "0x%xu /* &%s */" % (value, self.call_name(value, bool(value & 1)))
         return "0x%xu" % value
 
     def loadstore(self, ins, mn, ops, labels):
@@ -575,7 +589,7 @@ class Lifter:
                 labels.add(nxt)
                 return "lr = 0x%xu; goto L%08x;" % (self.gosub_tag(nxt), target), False
         if mn in ("bl", "blx") and ops[0].type in (ARM_OP_IMM, ARM_OP_PIMM):
-            name = self.call_name(ops[0].imm)
+            name = self.call_name(ops[0].imm, self.cur_thumb != (mn == "blx"))
             after = self.decode(ins.address + ins.size, self.cur_thumb)
             if after is not None and after.cc not in (ARM_CC_AL, 0):
                 self.flag_funcs.add(name)
@@ -600,7 +614,7 @@ class Lifter:
             return "if (%s==MAGIC_LR) { %s } CALLF(nds_call_target(%s)); %s" % (name, RET, name, RET), True
         target = ops[0].imm & 0xFFFFFFFF
         if self.is_entry(target) and target != self.entry:
-            callee = self.call_name(target)
+            callee = self.call_name(target, self.cur_thumb)
             if self.cur_name in self.flag_funcs:
                 self.flag_funcs.add(callee)
             load = " LOADF();" if callee in self.flag_funcs else ""
