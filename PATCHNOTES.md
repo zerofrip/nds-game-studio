@@ -107,6 +107,9 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `nds_engine_split` (IREO only) gives engine B to the helper thread when both engines draw lines (display mode 1);
   any other frame is drawn as before. Checked on the console: about 193 frames shown in 5 seconds in battle
   (150 before) and about 228 on the field (207 before), both screens drawn as before.
+- Pokemon Black 2 (IREO), 3DS: with `nds_engine_split`, both screens' 2D lines are now drawn before the 3D. The 3D
+  stage waited about 4 ms for the GPU to end the last frame; the lines of engine A fill that time. Checked on the
+  console: about 208 frames shown in 5 seconds in battle (193 before) and about 235 on the field (228 before).
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

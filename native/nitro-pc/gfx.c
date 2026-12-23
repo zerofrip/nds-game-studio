@@ -868,19 +868,26 @@ static void pool_thread(void *param) {
     }
 }
 
-/* nds_engine_split: fn(arg, 1..n-1, n) on the helper threads, while the current thread goes on; pool_join waits */
+/* nds_engine_split: fn(arg, 1..n-1, n) on the helper threads, while the current thread goes on; pool_join waits
+ * (once: gfx_parallel waits first too, should it be called meanwhile) */
+static int pool_async;
+
 static void pool_start(BandFn fn, void *arg) {
     pool_fn = fn;
     pool_arg = arg;
+    pool_async = 1;
     for (int i = 0; i < pool_size; i++) os_event_set(pool_go[i]);
 }
 
 static void pool_join(void) {
+    if (!pool_async) return;
     for (int i = 0; i < pool_size; i++) os_event_wait(pool_done[i]);
+    pool_async = 0;
 }
 
 /* appelle fn(arg, 0..n-1, n) ; le fil courant fait la bande 0 */
 void gfx_parallel(BandFn fn, void *arg) {
+    pool_join();
     pool_fn = fn;
     pool_arg = arg;
     for (int i = 0; i < pool_size; i++) os_event_set(pool_go[i]);
@@ -1107,13 +1114,36 @@ static void engine_job(void *arg, int band, int bands) {
 
 extern const u32 nds_engine_split; /* per game (games/patches.json): both engines' lines at once (compose_gpu) */
 
-/* the frame of render_once, both engines put on the screens by the GPU */
-static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt) {
+/* only engines that draw lines: the others fill their texture with gfx_parallel, which needs the helper */
+static int split_frame(const Eng *a, const Eng *b) {
+    return nds_engine_split && pool_size >= 1 && ((*(const u32 *)a->io >> 16) & 3) == 1 && ((*(const u32 *)b->io >> 16) & 3) == 1;
+}
+
+static EngJob job;
+static int first_with3d;
+
+/* nds_engine_split, before the 3D (render_once): engine B to the helper thread, engine A drawn now - meanwhile the GPU
+ * ends the last frame, for which pica_begin would otherwise wait */
+static void compose_first(const Eng *a, const Eng *b, s64 *pt) {
+    job.e = *b;
+    job.e.paint = 1;
+    job.e.tex = pica_layer(1);
+    job.e.band = 1;
+    pool_start(engine_job, &job);
+    Eng ep = *a;
+    ep.paint = 1;
+    ep.tex = pica_layer(0);
+    s64 pe = os_time_now();
+    first_with3d = render_engine(&ep, raw[0]);
+    prof_t[4] += os_time_now() - pe;
+    prof_mark(1, pt);
+}
+
+/* the frame of render_once, both engines put on the screens by the GPU; first: compose_first drew engine A */
+static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int first) {
     PicaScreen scr[2];
-    /* only engines that draw lines: the others fill their texture with gfx_parallel, which needs the helper */
-    int split = nds_engine_split && pool_size >= 1 && ((*(const u32 *)a->io >> 16) & 3) == 1 && ((*(const u32 *)b->io >> 16) & 3) == 1;
-    static EngJob job;
-    if (split) {
+    int split = first || split_frame(a, b);
+    if (split && !first) {
         job.e = *b;
         job.e.paint = 1;
         job.e.tex = pica_layer(1);
@@ -1126,7 +1156,8 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt) {
         ep.paint = 1;
         ep.tex = pica_layer(i);
         int with3d;
-        if (i && split) {
+        if (!i && first) with3d = first_with3d;
+        else if (i && split) {
             pool_join();
             with3d = job.with3d;
             prof_t[5] += job.time;
@@ -1242,8 +1273,6 @@ static void render_once(void) {
         static int last_gpu; /* the previous frame was composed by the GPU: its 3D picture was not read back */
         if (cpu_frame && last_gpu) gx_redraw();
 #endif
-        const u32 *color3d = gx_render(w, h, k, margin);
-        prof_mark(0, &pt);
         static const u8 *ext_a[4], *ext_b[4];
         for (int i = 0; i < 4; i++) {
             ext_a[i] = snap.has_bgext_a[i] ? snap.bgext_a[i] : 0;
@@ -1251,11 +1280,18 @@ static void render_once(void) {
         }
         Eng a = {1, 0, snap.io, snap.pal, snap.pal + 0x200, snap.bg_a, snap.obj_a, KB(512) - 1, KB(256) - 1, ext_a, snap.has_objext_a ? snap.objext_a : 0};
         Eng b = {0, 0, snap.io + 0x1000, snap.pal + 0x400, snap.pal + 0x600, snap.bg_b, snap.obj_b, KB(128) - 1, KB(128) - 1, ext_b, snap.has_objext_b ? snap.objext_b : 0};
+#ifdef __3DS__
+        /* nds_engine_split: both engines' lines before the 3D (gpu_compose and !cpu_frame: composed by the GPU below) */
+        int first = gpu_compose == 1 && !cpu_frame && split_frame(&a, &b);
+        if (first) compose_first(&a, &b, &pt);
+#endif
+        const u32 *color3d = gx_render(w, h, k, margin);
+        prof_mark(0, &pt);
         u32 pow = *(const u16 *)(snap.io + 0x304);
         u32 *sa = (pow >> 15) ? back_top : back_bottom, *sb = (pow >> 15) ? back_bottom : back_top;
 #ifdef __3DS__
         last_gpu = gpu_compose_on() && !cpu_frame;
-        if (last_gpu) compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt);
+        if (last_gpu) compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt, first);
         else
 #endif
         {
