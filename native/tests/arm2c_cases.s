@@ -197,3 +197,28 @@ t_veneer:                   @ long-branch veneer: ldr pc, [pc, #-4] then the tar
     ldr pc, [pc, #-4]
     .word t_smax
     .size t_veneer, .-t_veneer
+
+    .org 0x460
+    .globl t_badd
+t_badd:                     @ r0 + r1; its body is also entered from t_bsub (as mwcc's _fadd and _fsub share code)
+    nop
+.Lbadd_body:
+    add r0, r0, r1
+    bx lr
+    .size t_badd, .-t_badd
+
+    .globl t_bsub
+t_bsub:                     @ r0 - r1: negates r1 and goes on in t_badd's body, below its own entry
+    rsb r1, r1, #0
+    b .Lbadd_body
+    .size t_bsub, .-t_bsub
+
+    .org 0x474
+    .globl t_msrf
+t_msrf:                     @ 1 when bit 29 (C) of r0 is set, else 2: msr cpsr_f writes the flags (capstone: apsr_nzcvq)
+    mov r1, r0
+    msr cpsr_f, r1
+    movcs r0, #1
+    movcc r0, #2
+    bx lr
+    .size t_msrf, .-t_msrf

@@ -50,6 +50,9 @@ CASES = [
     ("t_thumb", 0x380, True, "00b500f003f800f001f800bd400003307047"),
     ("t_args14", 0x400, False, "24009de518109de51eff2fe1"),
     ("t_veneer", 0x440, False, "04f01fe5e0000002"),
+    ("t_badd", 0x460, False, "0000a0e1010080e01eff2fe1"),
+    ("t_bsub", 0x46c, False, "001061e2fbffffea"),
+    ("t_msrf", 0x474, False, "0010a0e101f028e10100a0230200a0331eff2fe1"),
 ]
 # --- fin des CASES ---
 
@@ -133,6 +136,8 @@ def lift():
     lifter = arm2c.Lifter(memory, symbols, None, code_ptr)
     lifter.sizes = {a: f[1] for a, f in funcs.items()}
     lifter.hook_all = True  # comme native_build.py : chaque fonction passe par HOOK_ENTRY
+    lifter.entry_first = True  # games key "entry_first": t_bsub starts below its entry (t_badd's body)
+    lifter.msr_apsr = True  # games key "msr_apsr": t_msrf's msr cpsr_f sets the flags
     lifter.insn_hooks = {BASE + 0x0e8: 0}  # t_smax, avant bx lr : accroche a une instruction (NDS_INSN)
     for _ in range(4):  # comme native_build.py : drapeaux et sous-routines se decouvrent au fil des passes
         before = len(lifter.flag_funcs) + len(lifter.gosub_funcs)

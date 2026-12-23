@@ -211,6 +211,10 @@ static void test_flags_lifted(void) {
     CHECK_EQ((u32)C2(t_smax, 0x80000000u, 0x7FFFFFFFu), 0x7FFFFFFFu);
     P32(A_t_veneer + 4) = A_t_smax;                    /* the literal (the harness memory holds no code) */
     CHECK_EQ((u32)C2(t_veneer, 5, 0xFFFFFFFDu), 5);     /* ldr pc, [pc, #-4] : the literal is the target (was 0 inside CALLF) */
+    CHECK_EQ((u32)C2(t_badd, 7, 3), 10);
+    CHECK_EQ((u32)C1(t_msrf, 0x20000000u), 1);           /* msr_apsr: msr cpsr_f sets C (was 2: the flags were dropped) */
+    CHECK_EQ((u32)C1(t_msrf, 0), 2);
+    CHECK_EQ((u32)C2(t_bsub, 7, 3), 4);                  /* entry_first: runs from its entry, not from t_badd's body below it (was 10) */
 }
 
 static void test_callf(void) {

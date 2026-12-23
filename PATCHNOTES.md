@@ -114,6 +114,14 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   texture coordinates (TEXCOORD, mode 1), the runtime added the matrix's translation 16 times; the DS adds it once
   ((S T 1/16 1/16) with S, T in 1/16 texel, as NooDS and melonDS do), so a scrolling texture moved 16 times too fast.
   `nds_texmtx_trans` (IREO only) adds it once; the other games are unchanged.
+- Pokemon Black 2 (IREO): the black Kyurem on the title screen is in the middle of the screen again, as on the console
+  (it was turned and stood on the right). Two translation errors in the game's float routines, which the title camera
+  uses: `_fsub` started in the code of `__fadd_start` placed above it, so every float subtraction gave a wrong value
+  (game key `entry_first`: a function whose body goes on below its entry starts with a jump to its entry); and the
+  float compares (`_fls`, `_fgr`...) return their result in the flags with `msr cpsr_f`, which the disassembler
+  writes `apsr_nzcvq` and the translator took for a write of the mode bits, so the flags were lost and `y < 0` was
+  never true (game key `msr_apsr`). Both keys are set for IREO only; Super Mario 64 DS and HeartGold have the same
+  code and keep the old translation until they are tested.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

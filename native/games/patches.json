@@ -5631,6 +5631,8 @@
   "arm_stack": true,
   "lift_parts": 4,
   "mwcc_thumb_switch": true,
+  "entry_first": true,
+  "msr_apsr": true,
   "values": {
    "nds_stack_reuse": "1",
    "nds_nvram": "1",

@@ -185,6 +185,12 @@ class Lifter:
         self.debug_pc = False
         self.armcc_thumb = False  # cle "armcc_thumb" du jeu : code Thumb d armcc (tables de demi-mots, epilogues partages)
         self.mwcc_thumb_switch = False  # cle "mwcc_thumb_switch" du jeu : aiguillages Thumb de mwcc (add pc, rX)
+        # game key "entry_first": a function whose code goes on in another function's body below its entry (mwcc's
+        # _fsub in __fadd_start) starts with a goto to its entry; the blocks are written in address order (lift)
+        self.entry_first = False
+        # game key "msr_apsr": capstone prints msr cpsr_f as "apsr_nzcvq", which was read as the control field (mode
+        # bits written, flags dropped); mwcc's float compares (_fls, _fgr...) return their result this way
+        self.msr_apsr = False
         self.eh_end_catch = None  # adresse de __end_catch : le jeu lance de vraies exceptions C++ (NDS_EH du PRELUDE)
         self.hook_all = False  # chaque fonction traduite passe par HOOK_ENTRY : un mod peut la remplacer
         self.hooked = {}  # (adresse, nom) -> (nom, k) : nds_hook_slot[k] de la fonction (deux overlays peuvent avoir la meme adresse)
@@ -369,6 +375,8 @@ class Lifter:
             val = "0x%xu" % (src.imm & 0xFFFFFFFF) if src.type in (ARM_OP_IMM, ARM_OP_PIMM) else rv(src)
             parts = ins.op_str.split(",")[0].strip()
             fields = parts.split("_")[1] if "_" in parts else "fc"
+            if self.msr_apsr and parts.startswith("apsr_"):
+                fields = ("f" if "nzcv" in fields else "") + ("s" if "g" in fields else "")
             s = "{u32 _v=%s;" % val
             if "f" in fields:
                 s += " n=_v>>31; z=(_v>>30)&1; c=(_v>>29)&1; v=(_v>>28)&1;"
@@ -888,6 +896,9 @@ class Lifter:
                 out[a] = ("if (1) { extern void %s(u32); %s(r0); } %s" % (self.hooks[a], self.hooks[a], t), n, sz)
         lines = []
         addrs = sorted(out)
+        if self.entry_first and addrs and addrs[0] != entry:
+            lines.append("  goto L%08x;" % entry)
+            labels.add(entry)
         for i, a in enumerate(addrs):
             text, nxt, size = out[a]
             if a in labels:
