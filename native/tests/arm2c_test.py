@@ -49,6 +49,7 @@ CASES = [
     ("t_gosub", 0x300, False, "10402de9020000eb030000eb040000eb1080bde88000a0e11eff2fe1010080e20ef0a0e104e02de5f9ffffeb090080e204f09de4"),
     ("t_thumb", 0x380, True, "00b500f003f800f001f800bd400003307047"),
     ("t_args14", 0x400, False, "24009de518109de51eff2fe1"),
+    ("t_veneer", 0x440, False, "04f01fe5e0000002"),
 ]
 # --- fin des CASES ---
 

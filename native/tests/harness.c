@@ -209,6 +209,8 @@ static void test_flags_lifted(void) {
     CHECK_EQ((u32)C2(t_smax, 0xFFFFFFFFu, 1), 1);
     CHECK_EQ((u32)C2(t_smax, 5, 0xFFFFFFFDu), 5);
     CHECK_EQ((u32)C2(t_smax, 0x80000000u, 0x7FFFFFFFu), 0x7FFFFFFFu);
+    P32(A_t_veneer + 4) = A_t_smax;                    /* the literal (the harness memory holds no code) */
+    CHECK_EQ((u32)C2(t_veneer, 5, 0xFFFFFFFDu), 5);     /* ldr pc, [pc, #-4] : the literal is the target (was 0 inside CALLF) */
 }
 
 static void test_callf(void) {

@@ -828,7 +828,7 @@ class Lifter:
                 self.extra_starts.append(target)
             return "switch (%s) { %s default: nds_unhandled(__func__, 0x%x); }" % (self.rv(ins, m.index), " ".join(cases), ins.address), True
         addr = self.address(ins, mem)[0]
-        return "{u32 _t=RD32(%s); CALLF(nds_call_target(_t)); %s}" % (addr, RET), True
+        return "{u32 _pt=RD32(%s); CALLF(nds_call_target(_pt)); %s}" % (addr, RET), True  # not _t: CALLF declares its own _t
 
     # ------------------------------------------------------------ whole function
     def lift(self, name, entry, thumb):

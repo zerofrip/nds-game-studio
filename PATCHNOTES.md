@@ -83,6 +83,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   copies, `C3D_SyncDisplayTransfer` could return on the completion event of an earlier transfer (the screens of the
   last frame) while the copy still ran, so part of the picture could come from the previous read-back. A 16-byte copy
   after it waits for citro3d's queue. Checked on the console with Pokemon Black 2, HeartGold and Super Mario 64 DS.
+- Translation (arm2c), all games: a long-branch veneer (`ldr pc, [pc, #-4]` and its target word) called address 0.
+  The generated C read the target into `_t` and passed `_t` to `CALLF`, which declares its own `_t`: the call used the
+  macro's uninitialised variable (gcc gave 0). Renamed; new case `t_veneer` in `arm2c_test.py`. Of the games built
+  on the 3DS only Pokemon Black 2 has such veneers (71); Super Mario 64 DS and HeartGold translate as before.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

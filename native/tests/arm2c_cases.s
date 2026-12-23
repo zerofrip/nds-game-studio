@@ -190,3 +190,10 @@ t_args14:                   @ arguments de pile au-dela du 6e (formatage a la pr
     ldr r1, [sp, #24]
     bx lr
     .size t_args14, .-t_args14
+
+    .org 0x440
+    .globl t_veneer
+t_veneer:                   @ long-branch veneer: ldr pc, [pc, #-4] then the target (t_smax)
+    ldr pc, [pc, #-4]
+    .word t_smax
+    .size t_veneer, .-t_veneer
