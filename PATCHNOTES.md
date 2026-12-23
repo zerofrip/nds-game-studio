@@ -138,6 +138,16 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   of 8-byte instruction pairs (`add pc, pc, r3, lsl #3`); the translator took every entry for 4 bytes, so these copies
   wrote one byte too many or began with a wrong byte. Game key `jump_shift` (IREO only; Super Mario 64 DS and
   HeartGold have no such jump).
+- Translator test without a rom: `native/tests/insn_fuzz.py --out DIR` lifts thousands of random single ARM and
+  Thumb instructions and runs each one, with random registers and flags, both as lifted C and under Unicorn, then
+  lists the instructions whose registers, flags or memory differ (`--off KEY` leaves a game key off). Instructions
+  whose result ARMv5 leaves unpredictable, or that Unicorn runs as a later ARM, are left out.
+- Pokemon Black 2 (IREO): three instruction forms the fuzz test found were translated wrongly. An immediate written
+  with its own rotation (`ands r5, r10, #imm, #rot`) lost its rotation and its register, so the
+  static data of overlay 165 and five functions of overlay 337 computed `r5 & r10` instead; an `rrx` operand of an
+  instruction that does not set the flags changed the carry; `ldrt`/`strt` were not translated. Game key
+  `insn_exact` (IREO only). The translator also no longer stops on a post-indexed load or store with an `rrx`
+  offset.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

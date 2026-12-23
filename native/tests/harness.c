@@ -226,6 +226,12 @@ static void test_flags_lifted(void) {
     CHECK_EQ((u32)C1(t_cmptab, 1), 20);
     CHECK_EQ((u32)C1(t_cmptab, 2), 30);
     CHECK_EQ((u32)C1(t_cmptab, 3), 99);
+    CHECK_EQ((u32)C1(t_rotimm, 10), 12);                /* insn_exact: #4, #2 is 1 (was 4) and movs takes C from bit 31 */
+    CHECK_EQ((u32)C2(t_rrx, 0, 4), 0x80000003u);         /* insn_exact: adc's rrx operand shifts the carry in and keeps it */
+    WR32(0x02100100u, 0x11223344u);
+    WR32(0x02100200u, 0);
+    CHECK_EQ((u32)C2(t_ldrt, 0x02100100u, 0x02100200u), 0x11223344u + 0x02100104u); /* insn_exact: ldrt/strt (were not translated) */
+    CHECK_EQ(RD32(0x02100200u), 0x11223344u);
     CHECK_EQ((u32)C2(t_blxsub, 5, 7), 19);               /* sub_modes: the routine blx reaches is ARM code (was lifted as Thumb) */
     CHECK_EQ((u32)C2(t_bsub, 7, 3), 4);                  /* entry_first: runs from its entry, not from t_badd's body below it (was 10) */
 }

@@ -56,6 +56,9 @@ CASES = [
     ("t_blxsub", 0x490, True, "00b500f002e800bd810080e01eff2fe1"),
     ("t_duff8", 0x4a0, False, "043062e283f18fe00000a0e10130d0e40130c1e40130d0e40130c1e40130d0e40130c1e40130d0e40130c1e41eff2fe1"),
     ("t_cmptab", 0x4e0, False, "020050e380f18f90050000ea0a00a0e31eff2fe11400a0e31eff2fe11e00a0e31eff2fe16300a0e31eff2fe1"),
+    ("t_rotimm", 0x520, False, "040180e20211b0e30000a0e21eff2fe1"),
+    ("t_rrx", 0x540, False, "000050e16100a2e01eff2fe1"),
+    ("t_ldrt", 0x560, False, "0420b0e40020a1e4000082e01eff2fe1"),
 ]
 # --- fin des CASES ---
 
@@ -143,6 +146,7 @@ def lift():
     lifter.msr_apsr = True  # games key "msr_apsr": t_msrf's msr cpsr_f sets the flags
     lifter.sub_modes = True  # games key "sub_modes": t_blxsub's ARM routine is lifted as ARM
     lifter.jump_shift = True  # games key "jump_shift": t_duff8's entries are 8 bytes (lsl #3)
+    lifter.insn_exact = True  # games key "insn_exact": t_rotimm's rotated immediate, t_rrx, t_ldrt
     lifter.insn_hooks = {BASE + 0x0e8: 0}  # t_smax, avant bx lr : accroche a une instruction (NDS_INSN)
     for _ in range(4):  # comme native_build.py : drapeaux et sous-routines se decouvrent au fil des passes
         before = len(lifter.flag_funcs) + len(lifter.gosub_funcs)

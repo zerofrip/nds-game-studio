@@ -148,6 +148,14 @@ PRELUDE_TEMPLATE = PRELUDE
 PRELUDE = PRELUDE.replace("@STACK@", ", ".join("P32(sp + %d)" % (4 * k) for k in range(STACK_ARGS)))
 
 
+class _Imm:
+    """An immediate operand made by the lifter (Lifter.dataop: immediate with its rotation)."""
+    type = ARM_OP_IMM
+
+    def __init__(self, imm):
+        self.imm = imm
+
+
 def set_stack_args(n):
     """"stack_args" (patches.json) : plus de mots de pile passes a chaque appel, pour un jeu qui passe de grosses structures par valeur."""
     global STACK_ARGS, PRELUDE
@@ -200,6 +208,11 @@ class Lifter:
         # MI_CpuCopy for 8 bytes or less: pairs ldrb/strb, lsl #3; read as lsl #2 it copied one byte too many or
         # wrote a stale byte first)
         self.jump_shift = False
+        # game key "insn_exact": instruction details found by native/tests/insn_fuzz.py: an immediate written with
+        # its rotation (#4, #2 = 1: capstone gives two immediates, the rotation was lost and with a destination the
+        # first operand was taken), rrx in an instruction that does not set the flags left C changed (adc/sbc/rsc then
+        # added the new C), and ldrt/strt/ldrbt/strbt (the same accesses here) were not translated
+        self.insn_exact = False
         self.eh_end_catch = None  # adresse de __end_catch : le jeu lance de vraies exceptions C++ (NDS_EH du PRELUDE)
         self.hook_all = False  # chaque fonction traduite passe par HOOK_ENTRY : un mod peut la remplacer
         self.hooked = {}  # (adresse, nom) -> (nom, k) : nds_hook_slot[k] de la fonction (deux overlays peuvent avoir la meme adresse)
@@ -251,6 +264,8 @@ class Lifter:
         if st == 0:
             return base, ""
         if st == ARM_SFT_RRX:
+            if self.insn_exact and not want_carry:
+                return "((%s>>1)|(c<<31))" % base, ""  # C is the old one, for adc/sbc/rsc too, and stays
             carry = "{u32 _o=c; c=%s&1; sh=(%s>>1)|(_o<<31);}" % (base, base)
             return "sh", carry
         kind = {ARM_SFT_LSL: "LSL", ARM_SFT_LSR: "LSR", ARM_SFT_ASR: "ASR", ARM_SFT_ROR: "ROR",
@@ -289,6 +304,8 @@ class Lifter:
                 if mn.endswith(nm):
                     mn = mn[:-2]
                     break
+        if self.insn_exact and mn in ("ldrt", "ldrbt", "strt", "strbt"):
+            mn = mn[:-1]  # user-mode access: the same in a single address space
         setf = False
         if mn.endswith("s") and mn[:-1] in FLAGGED:
             setf, mn = True, mn[:-1]
@@ -413,6 +430,14 @@ class Lifter:
 
     def dataop(self, ins, mn, setf, ops):
         rv = lambda o: self.rv(ins, o.reg)
+        rot_carry = None
+        if self.insn_exact and len(ops) >= 2 and ops[-1].type == ARM_OP_IMM and ops[-2].type == ARM_OP_IMM:
+            # "#4, #2": immediate and rotation as written (not the assembler's usual form); C out = bit 31 if rotated
+            r = ops[-1].imm & 31
+            v = ops[-2].imm & 0xFFFFFFFF
+            v = ((v >> r) | (v << (32 - r))) & 0xFFFFFFFF if r else v
+            ops = list(ops[:-2]) + [_Imm(v)]
+            rot_carry = "c = %d;" % (v >> 31) if r else ""
         logic = mn in LOGIC
         cmpish = mn in ("cmp", "cmn", "tst", "teq")
         if mn == "neg":
@@ -432,6 +457,8 @@ class Lifter:
             # destination pc qu'aucun cas des sauts n'a prise (donnees lues comme du code) : rien d'assignable en C
             return "nds_unhandled(__func__, 0x%x);" % ins.address
         val, carry = self.shifted(ins, src, setf and logic)
+        if rot_carry is not None:
+            carry = rot_carry if setf and logic else ""
         pre = carry + " " if carry else ""
         if setf and not logic:
             cin = {"add": "0", "cmn": "0", "adc": "c", "sub": "1", "cmp": "1", "sbc": "c", "rsb": "1", "rsc": "c"}[mn]
@@ -493,7 +520,9 @@ class Lifter:
                 off = "%s%+d" % (base, -abs(extra.imm) if extra.subtracted else extra.imm)
             else:
                 idx = rv(extra)
-                if extra.shift.type:
+                if extra.shift.type == ARM_SFT_RRX:
+                    idx = "((%s>>1)|(c<<31))" % idx  # was a KeyError: the build stopped
+                elif extra.shift.type:
                     kind = {ARM_SFT_LSL: "LSL", ARM_SFT_LSR: "LSR", ARM_SFT_ASR: "ASR", ARM_SFT_ROR: "ROR"}[extra.shift.type]
                     idx = "%s(%s,%d)" % (kind, idx, extra.shift.value)
                 off = "%s%s%s" % (base, "-" if extra.subtracted else "+", idx)

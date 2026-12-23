@@ -54,7 +54,7 @@ def make_lifter(game, patches, symbols, sizes):
     if "eh_end_catch" in patches:
         lf.eh_end_catch = int(patches["eh_end_catch"], 16)
         lf.arm_stack = False
-    for key in ("armcc_thumb", "mwcc_thumb_switch", "entry_first", "msr_apsr", "sub_modes", "jump_shift"):
+    for key in ("armcc_thumb", "mwcc_thumb_switch", "entry_first", "msr_apsr", "sub_modes", "jump_shift", "insn_exact"):
         setattr(lf, key, bool(patches.get(key)))
     return lf
 

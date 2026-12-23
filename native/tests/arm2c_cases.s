@@ -272,3 +272,29 @@ t_cmptab:                   @ 0, 1, 2 -> 10, 20, 30, else 99: a table bounded by
     mov r0, #99
     bx lr
     .size t_cmptab, .-t_cmptab
+
+    .org 0x520
+    .globl t_rotimm
+t_rotimm:                   @ r0 + 1 + C: an immediate with its own rotation, and the carry movs takes from it
+    add r0, r0, #4, #2
+    movs r1, #2, #2
+    adc r0, r0, #0
+    bx lr
+    .size t_rotimm, .-t_rotimm
+
+    .org 0x540
+    .globl t_rrx
+t_rrx:                      @ r2 + ((r1 >> 1) | 0x80000000) + 1: the rrx operand shifts in C (set by cmp), adc adds the same C
+    cmp r0, r0
+    adc r0, r2, r1, rrx
+    bx lr
+    .size t_rrx, .-t_rrx
+
+    .org 0x560
+    .globl t_ldrt
+t_ldrt:                     @ copies the word at r0 to r1, returns the word + r0 + 4
+    ldrt r2, [r0], #4
+    strt r2, [r1], #0
+    add r0, r2, r0
+    bx lr
+    .size t_ldrt, .-t_ldrt
