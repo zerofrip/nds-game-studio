@@ -5648,6 +5648,7 @@
    "nds_gpu_edge": "1",
    "nds_cull_det": "1",
    "nds_blend_paint": "1",
+   "nds_engine_split": "1",
    "nds_thread_stack": "256"
   },
   "stubs": {

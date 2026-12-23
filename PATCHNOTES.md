@@ -102,6 +102,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   search for its two top layers. Without a window, every layer shows everywhere, so `nds_blend_paint` (IREO only)
   paints the two top layers layer by layer instead; checked on the console against the search: the same layers for
   84 million pixels.
+- Pokemon Black 2 (IREO), 3DS: both screens' 2D lines are drawn at the same time. With the GPU composition, the
+  render thread (core 2) drew engine A and then engine B while the helper thread (core 1) waited.
+  `nds_engine_split` (IREO only) gives engine B to the helper thread when both engines draw lines (display mode 1);
+  any other frame is drawn as before. Checked on the console: about 193 frames shown in 5 seconds in battle
+  (150 before) and about 228 on the field (207 before), both screens drawn as before.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

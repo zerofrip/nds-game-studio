@@ -196,6 +196,7 @@ typedef struct {
     const u8 *objs;  /* obj_list: the objects that can show on the screen, in drawing order (render_objs) */
     int nobjs;
     const u16 *aff[2]; /* aff_prepare: BG2, BG3 as an affine 16-bit map drawn once for the frame (bg_extended) */
+    int band;          /* nds_engine_split: the line buffers (band_lines) of an engine drawn with a GPU texture */
 } Eng;
 
 #define NOPIX 0xFFFF
@@ -844,7 +845,7 @@ static int render_engine(const Eng *base, u32 *screen) {
         Band b = {e, screen, 0};
         /* nds_gpu_compose: the render thread draws the lines alone - the helper thread on core 1 is held up now and then
          * (by up to 20 ms on the 3DS, waits the render thread would share) */
-        if (e.tex) lines_band(&b, 0, 1);
+        if (e.tex) lines_band(&b, e.band, 1);
         else gfx_parallel(lines_band, &b);
     }
     return with3d;
@@ -865,6 +866,17 @@ static void pool_thread(void *param) {
         pool_fn(pool_arg, index + 1, pool_size + 1);
         os_event_set(pool_done[index]);
     }
+}
+
+/* nds_engine_split: fn(arg, 1..n-1, n) on the helper threads, while the current thread goes on; pool_join waits */
+static void pool_start(BandFn fn, void *arg) {
+    pool_fn = fn;
+    pool_arg = arg;
+    for (int i = 0; i < pool_size; i++) os_event_set(pool_go[i]);
+}
+
+static void pool_join(void) {
+    for (int i = 0; i < pool_size; i++) os_event_wait(pool_done[i]);
 }
 
 /* appelle fn(arg, 0..n-1, n) ; le fil courant fait la bande 0 */
@@ -1081,17 +1093,48 @@ static void layer_band(void *arg, int band, int bands) {
     }
 }
 
+/* nds_engine_split: engine B drawn by the first helper thread (band 1), while the render thread draws engine A */
+typedef struct { Eng e; int with3d; s64 time; } EngJob;
+
+static void engine_job(void *arg, int band, int bands) {
+    (void)bands;
+    if (band != 1) return;
+    EngJob *j = arg;
+    s64 t = os_time_now();
+    j->with3d = render_engine(&j->e, raw[1]);
+    j->time = os_time_now() - t;
+}
+
+extern const u32 nds_engine_split; /* per game (games/patches.json): both engines' lines at once (compose_gpu) */
+
 /* the frame of render_once, both engines put on the screens by the GPU */
 static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt) {
     PicaScreen scr[2];
+    /* only engines that draw lines: the others fill their texture with gfx_parallel, which needs the helper */
+    int split = nds_engine_split && pool_size >= 1 && ((*(const u32 *)a->io >> 16) & 3) == 1 && ((*(const u32 *)b->io >> 16) & 3) == 1;
+    static EngJob job;
+    if (split) {
+        job.e = *b;
+        job.e.paint = 1;
+        job.e.tex = pica_layer(1);
+        job.e.band = 1;
+        pool_start(engine_job, &job);
+    }
     for (int i = 0; i < 2; i++) {
         Eng ep = *(i ? b : a);
         const Eng *e = &ep;
         ep.paint = 1;
         ep.tex = pica_layer(i);
-        s64 pe = os_time_now();
-        int with3d = render_engine(e, raw[i]);
-        prof_t[4 + i] += os_time_now() - pe;
+        int with3d;
+        if (i && split) {
+            pool_join();
+            with3d = job.with3d;
+            prof_t[5] += job.time;
+        } else {
+            s64 pe = os_time_now();
+            with3d = render_engine(e, raw[i]);
+            prof_t[4 + i] += os_time_now() - pe;
+        }
         u32 dm = (*(const u32 *)e->io >> 16) & 3;
         if (dm == 0 || (e->main && dm == 2)) { /* render_engine filled raw without lines() */
             Layer L = {raw[i], ep.tex, with3d, 0};
