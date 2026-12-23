@@ -79,6 +79,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   and a first try with 300 KB made a thread stack fail. Each copy waits for citro3d's queue, because
   `C3D_SyncTextureCopy` can return on the completion event of an earlier transfer (an unfinished copy gave a band of
   false outlines). The outlines match the software renderer's; 235 frames shown in 5 seconds on the field.
+- 3DS: the 3D read-back of the CPU-composed frames (all games) waits for its transfer to end. Like the edge marking's
+  copies, `C3D_SyncDisplayTransfer` could return on the completion event of an earlier transfer (the screens of the
+  last frame) while the copy still ran, so part of the picture could come from the previous read-back. A 16-byte copy
+  after it waits for citro3d's queue. Checked on the console with Pokemon Black 2, HeartGold and Super Mario 64 DS.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

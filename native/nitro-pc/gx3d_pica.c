@@ -30,6 +30,7 @@ static C3D_AttrInfo attr;
 static C3D_BufInfo buf;
 static GVtx *vbo;
 static u32 *readback;
+static u32 *fence; /* 32 bytes of linear heap for queue_wait's copy */
 static int vbo_n, batch_start, wmode, cmd_full;
 void nds_log(const char *fmt, ...);
 static TexSlot texc[TEXC];
@@ -53,8 +54,9 @@ int pica_init(void) {
     target = C3D_RenderTargetCreate(W, H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     vbo = linearAlloc(VBO_VERTS * sizeof(GVtx));
     readback = linearAlloc(W * H * 4);
+    fence = linearAlloc(32);
     dvlb = DVLB_ParseFile(nds_pica_shader, nds_pica_shader_size);
-    if (!target || !vbo || !readback || !dvlb) return 0;
+    if (!target || !vbo || !readback || !fence || !dvlb) return 0;
     shaderProgramInit(&prog);
     shaderProgramSetVsh(&prog, &dvlb->DVLE[0]);
     AttrInfo_Init(&attr);
@@ -131,7 +133,6 @@ static int edge_on, edge_pending, edge_failed;
 static u32 edge_word[8]; /* the edge colours as target words (bytes A, B, G, R), alpha 0 */
 static u8 *edge_mark;    /* by tiled index, 4 bits a pixel: 0, or 1 + the edge colour of an edge pixel */
 static u16 edge_col[W];  /* the tiled index of column x in row 0 (Morton bits of x, tile column) */
-static u32 *edge_fence;  /* 32 bytes of linear heap for edge_copy's second copy */
 
 static void apply(const Key *k) {
     C3D_DepthTest(true, k->depth_equal ? GPU_LEQUAL : GPU_LESS, k->depth_write ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
@@ -277,8 +278,7 @@ void pica_submit(void) {
 void pica_edge_init(void) {
     if (ready != 1 || edge_mark || edge_failed) return;
     edge_mark = malloc(W * H / 2);
-    edge_fence = linearAlloc(32);
-    if (!edge_mark || !edge_fence) {
+    if (!edge_mark) {
         edge_failed = 1;
         nds_log("3D: no memory for the edge marking");
         return;
@@ -286,13 +286,18 @@ void pica_edge_init(void) {
     for (int x = 0; x < W; x++) edge_col[x] = (u16)((x >> 3) * 64 + morton[x & 7]);
 }
 
-/* a raw copy of a tiled buffer that has ended when this returns. C3D_SyncTextureCopy waits for the PPF event, which an
- * earlier transfer (the screens of the last frame) may have left set; a second copy first waits for citro3d's queue,
- * which holds the first one. */
+/* the last C3D_SyncDisplayTransfer / C3D_SyncTextureCopy has ended when this returns. They wait for the PPF event,
+ * which an earlier transfer (the screens of the last frame) may have left set, and then return while the copy still
+ * runs; a second, 16-byte copy first waits for citro3d's queue, which holds the first one. */
+static void queue_wait(void) {
+    C3D_SyncTextureCopy(fence, GX_BUFFER_DIM(1, 0), fence + 4, GX_BUFFER_DIM(1, 0), 16, GX_TRANSFER_RAW_COPY(1));
+}
+
+/* a raw copy of a tiled buffer, ended when this returns */
 static void edge_copy(u32 *src, u32 *dst) {
     const u32 dim = GX_BUFFER_DIM(W * 8 * 4 >> 4, 0); /* a row of tiles, no gap */
     C3D_SyncTextureCopy(src, dim, dst, dim, W * H * 4, GX_TRANSFER_RAW_COPY(1));
-    C3D_SyncTextureCopy(edge_fence, GX_BUFFER_DIM(1, 0), edge_fence + 4, GX_BUFFER_DIM(1, 0), 16, GX_TRANSFER_RAW_COPY(1));
+    queue_wait();
 }
 
 /* the tiled index of row y, column 0: Morton bits of y and the tile row (morton[] is separable in x and y) */
@@ -343,6 +348,7 @@ void pica_finish(unsigned int *out) {
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) |
                                 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    queue_wait();
     svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4); /* 0.25 ms; through GSP: 1.7 ms */
     for (int y = 0; y < H; y++) {
         const u32 *src = readback + y * W;
