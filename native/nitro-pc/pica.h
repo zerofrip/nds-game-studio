@@ -15,6 +15,7 @@ typedef struct {
     unsigned char decal;             /* polygon mode 1: the texture over the vertex colour, by its alpha */
     unsigned char alpha_tex;         /* A3I5 / A5I3: the texture alpha is kept in decal mode */
     unsigned char depth_write, depth_equal;
+    unsigned char id;                /* polygon ID (attr bits 24..29), kept for the edge marking */
 } PicaPoly;
 
 typedef struct {
@@ -24,6 +25,9 @@ typedef struct {
     int blend;                 /* DISP3DCNT bit 3 */
     int alpha_ref;             /* fragments with alpha <= alpha_ref (0..255) are dropped */
     int vx, vy, vw, vh;        /* viewport, y from the bottom of the 256x192 screen */
+    int edge;                  /* nds_gpu_edge with DISP3DCNT bit 5: the edge marking is drawn */
+    int clear_id;              /* polygon ID of the clear (CLEAR_COLOR bits 24..29) */
+    unsigned int edge_color[8]; /* RGB 8 bits, R in the low byte, by polygon ID / 8 */
 } PicaFrame;
 
 int pica_init(void);           /* 1 if the GPU path is ready (once; later calls return the first answer) */
@@ -32,6 +36,7 @@ void pica_poly(const PicaPoly *p);
 void pica_submit(void);        /* starts the drawing on the GPU */
 void pica_finish(unsigned int *out); /* waits for it; out: 256x192 RGBA 8 bits, R in the low byte, top row first */
 void pica_tex_flush(void);     /* the decoded textures changed: forget the GPU copies */
+void pica_edge_init(void);     /* nds_gpu_edge: the buffers of the edge marking (once, right after pica_init) */
 
 /* nds_gpu_compose (gfx.c): the 2D of both engines and the 3D picture are put together by the GPU, straight into the
  * 3DS framebuffers (no read-back of the 3D, no CPU composition, no CPU copy to the screens) */

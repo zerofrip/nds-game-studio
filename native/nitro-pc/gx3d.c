@@ -1152,12 +1152,15 @@ static int gpu_render(const Raster *ra) {
             gpu_on = 0;
             nds_log("3D: the GPU cannot be used, software drawing");
         }
+        extern const u32 nds_gpu_edge;
+        if (gpu_on && nds_gpu_edge) pica_edge_init();
         if (gpu_on && gpu_check_every) gpu_buf = os_mem_alloc(0, MAX_W * MAX_H * 4);
     }
     if (!gpu_on || ra->w != 256 || ra->h != 192) return 0;
     const ListState *st = cur_state;
     static u32 warned;
-    if ((st->disp3d & 0x20) && !(warned & 1)) { warned |= 1; nds_log("3D: edge marking is not drawn by the GPU"); }
+    extern const u32 nds_gpu_edge;
+    if ((st->disp3d & 0x20) && !nds_gpu_edge && !(warned & 1)) { warned |= 1; nds_log("3D: edge marking is not drawn by the GPU"); }
     if ((st->flags & 2) && !(warned & 2)) { warned |= 2; nds_log("3D: w-buffer"); }
     u32 c = st->clear;
     PicaFrame f;
@@ -1170,6 +1173,10 @@ static int gpu_render(const Raster *ra) {
     f.vy = st->vy1;
     f.vw = st->vx2 - st->vx1 + 1;
     f.vh = st->vy2 - st->vy1 + 1;
+    /* nds_gpu_edge (Pokemon Black 2: the outlines on the field) */
+    f.edge = nds_gpu_edge && (st->disp3d & 0x20);
+    f.clear_id = (c >> 24) & 63;
+    for (int i = 0; i < 8; i++) f.edge_color[i] = edge8[i];
     pica_begin(&f);
     int highlight = (st->disp3d >> 1) & 1;
     for (int pass = 0; pass < 2; pass++) {
@@ -1217,6 +1224,7 @@ static int gpu_render(const Raster *ra) {
             q.alpha_tex = fmt == 1 || fmt == 6;
             q.depth_write = !p->translucent || ((attr >> 11) & 1);
             q.depth_equal = (attr >> 14) & 1;
+            q.id = (attr >> 24) & 63;
             pica_poly(&q);
         }
     }

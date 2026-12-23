@@ -3,6 +3,7 @@
 #ifdef __3DS__
 #include <3ds.h>
 #include <citro3d.h>
+#include <stdlib.h>
 #include <string.h>
 #include "pica.h"
 
@@ -37,7 +38,7 @@ static int texc_full, tex_dirty;
 static u8 morton[64];
 
 /* the state that a batch of triangles shares */
-typedef struct { const unsigned int *texels; u16 tw, th; u8 wrap_s, wrap_t, decal, alpha_tex, depth_write, depth_equal; } Key;
+typedef struct { const unsigned int *texels; u16 tw, th; u8 wrap_s, wrap_t, decal, alpha_tex, depth_write, depth_equal, id; } Key;
 static Key cur;
 static int cur_valid;
 
@@ -124,8 +125,17 @@ static void flush_batch(void) {
 
 static const GPU_TEXTURE_WRAP_PARAM wraps[3] = {GPU_CLAMP_TO_EDGE, GPU_REPEAT, GPU_MIRRORED_REPEAT};
 
+/* nds_gpu_edge: the polygon IDs go to the stencil (8 bits beside the 24-bit depth); after the drawing the CPU marks
+ * the edges in the target (edge_pass) */
+static int edge_on, edge_pending, edge_failed;
+static u32 edge_word[8]; /* the edge colours as target words (bytes A, B, G, R), alpha 0 */
+static u8 *edge_mark;    /* by tiled index, 4 bits a pixel: 0, or 1 + the edge colour of an edge pixel */
+static u16 edge_col[W];  /* the tiled index of column x in row 0 (Morton bits of x, tile column) */
+static u32 *edge_fence;  /* 32 bytes of linear heap for edge_copy's second copy */
+
 static void apply(const Key *k) {
     C3D_DepthTest(true, k->depth_equal ? GPU_LEQUAL : GPU_LESS, k->depth_write ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+    if (edge_on) C3D_StencilTest(true, GPU_ALWAYS, k->id, 0xFF, 0xFF);
     C3D_TexEnv *env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
     C3D_Tex *t = k->texels ? tex_get(k->texels, k->tw, k->th) : 0;
@@ -179,7 +189,15 @@ void pica_begin(const PicaFrame *f) {
     C3D_CullFace(GPU_CULL_NONE); /* gx3d.c has culled */
     u32 c = f->clear;
     float d = f->clear_depth < 0 ? 0 : f->clear_depth > 1 ? 1 : f->clear_depth;
-    C3D_RenderTargetClear(target, C3D_CLEAR_ALL, __builtin_bswap32(c), (u32)(d * 0xFFFFFF));
+    edge_on = f->edge && edge_mark;
+    edge_pending = edge_on;
+    if (edge_on) {
+        for (int i = 0; i < 8; i++) edge_word[i] = __builtin_bswap32(f->edge_color[i]) & 0xFFFFFF00u;
+        C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_REPLACE); /* the ID of every drawn pixel (as gx3d.c) */
+    } else
+        C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
+    /* depth in bits 0..23, stencil (the clear's polygon ID) in bits 24..31 */
+    C3D_RenderTargetClear(target, C3D_CLEAR_ALL, __builtin_bswap32(c), (u32)(d * 0xFFFFFF) | (u32)(edge_on ? f->clear_id & 63 : 0) << 24);
     C3D_SetViewport((u32)f->vx, (u32)f->vy, (u32)f->vw, (u32)f->vh);
     C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)f->vx, (u32)f->vy, (u32)(f->vx + f->vw), (u32)(f->vy + f->vh));
     /* depth = -z/w: gx3d.c gives z/w in -1..1 (near at -1), the vertices carry -(z + w) / 2 */
@@ -209,6 +227,7 @@ void pica_poly(const PicaPoly *p) {
     }
     k.depth_write = p->depth_write;
     k.depth_equal = p->depth_equal;
+    k.id = edge_on ? p->id & 63 : 0; /* without the edge marking the ID does not split the batches */
     if (!cur_valid || memcmp(&k, &cur, sizeof k)) {
         /* a new batch: the command buffer must hold it (an overflow stops the console, svcBreak in libctru) */
         u32 size, offset;
@@ -254,8 +273,71 @@ void pica_submit(void) {
     pica_stage = 2;
 }
 
+/* nds_gpu_edge: once, after pica_init */
+void pica_edge_init(void) {
+    if (ready != 1 || edge_mark || edge_failed) return;
+    edge_mark = malloc(W * H / 2);
+    edge_fence = linearAlloc(32);
+    if (!edge_mark || !edge_fence) {
+        edge_failed = 1;
+        nds_log("3D: no memory for the edge marking");
+        return;
+    }
+    for (int x = 0; x < W; x++) edge_col[x] = (u16)((x >> 3) * 64 + morton[x & 7]);
+}
+
+/* a raw copy of a tiled buffer that has ended when this returns. C3D_SyncTextureCopy waits for the PPF event, which an
+ * earlier transfer (the screens of the last frame) may have left set; a second copy first waits for citro3d's queue,
+ * which holds the first one. */
+static void edge_copy(u32 *src, u32 *dst) {
+    const u32 dim = GX_BUFFER_DIM(W * 8 * 4 >> 4, 0); /* a row of tiles, no gap */
+    C3D_SyncTextureCopy(src, dim, dst, dim, W * H * 4, GX_TRANSFER_RAW_COPY(1));
+    C3D_SyncTextureCopy(edge_fence, GX_BUFFER_DIM(1, 0), edge_fence + 4, GX_BUFFER_DIM(1, 0), 16, GX_TRANSFER_RAW_COPY(1));
+}
+
+/* the tiled index of row y, column 0: Morton bits of y and the tile row (morton[] is separable in x and y) */
+static inline u32 edge_row(int y) { return (u32)(y >> 3) * (W >> 3) * 64 + morton[(y & 7) * 8]; }
+
+/* the edge marking of gx3d.c edge_band on the drawn target: a pixel whose neighbour (left, right, above, below) has another
+ * polygon ID and is farther takes the edge colour of its own ID / 8, its alpha stays. The depth/stencil buffer and
+ * then the colour buffer are copied as they are (tiled) into readback, the changed colours copied back. The test is the
+ * same whichever way the rows run, so only the tiling is undone. Waits for the drawing (outside a citro3d frame). */
+static void edge_pass(void) {
+    edge_pending = 0;
+    edge_copy((u32 *)target->frameBuf.depthBuf, readback);
+    svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4);
+    const u32 *dep = readback;
+    memset(edge_mark, 0, W * H / 2);
+    int changed = 0;
+    for (int y = 1; y < H - 1; y++) {
+        u32 r = edge_row(y), up = edge_row(y - 1), down = edge_row(y + 1);
+        for (int x = 1; x < W - 1; x++) {
+            u32 at = r + edge_col[x];
+            u32 d = dep[at], id = d >> 24, z = d & 0xFFFFFF;
+            u32 n0 = dep[r + edge_col[x - 1]], n1 = dep[r + edge_col[x + 1]], n2 = dep[up + edge_col[x]], n3 = dep[down + edge_col[x]];
+            if (((n0 >> 24) != id && z < (n0 & 0xFFFFFF)) || ((n1 >> 24) != id && z < (n1 & 0xFFFFFF)) ||
+                ((n2 >> 24) != id && z < (n2 & 0xFFFFFF)) || ((n3 >> 24) != id && z < (n3 & 0xFFFFFF))) {
+                edge_mark[at >> 1] |= (u8)((1 + ((id & 63) >> 3)) << ((at & 1) * 4));
+                changed = 1;
+            }
+        }
+    }
+    if (!changed) return;
+    edge_copy((u32 *)target->frameBuf.colorBuf, readback);
+    svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4);
+    for (u32 i = 0; i < W * H / 2; i++) {
+        u32 m = edge_mark[i];
+        if (!m) continue;
+        if (m & 15) readback[i * 2] = (readback[i * 2] & 0xFF) | edge_word[(m & 15) - 1];
+        if (m >> 4) readback[i * 2 + 1] = (readback[i * 2 + 1] & 0xFF) | edge_word[(m >> 4) - 1];
+    }
+    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4);
+    edge_copy(readback, (u32 *)target->frameBuf.colorBuf);
+}
+
 void pica_finish(unsigned int *out) {
     pica_stage = 3;
+    if (edge_pending) edge_pass();
     /* waits for the drawing, then copies the tiled target to a linear buffer (row 0 = the top of the picture) */
     C3D_SyncDisplayTransfer((u32 *)target->frameBuf.colorBuf, GX_BUFFER_DIM(W, H), readback, GX_BUFFER_DIM(W, H),
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
@@ -381,6 +463,7 @@ static void pass(int screen, C3D_Tex *t, u32 constant, int blend, GPU_TESTFUNC t
 void pica_present(const PicaScreen *engines, int top_engine) {
     LightLock_Lock(&gpu_lock);
     pica_stage = 4;
+    if (edge_pending) edge_pass(); /* the 3D frame of this picture (pica_release) */
     for (int e = 0; e < 2; e++) svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)layer_tex[layer_buf][e].data, LAYER_BYTES); /* not through GSP: much faster */
     C3D_FrameBegin(0);
     C3D_BindProgram(&prog);
@@ -388,6 +471,7 @@ void pica_present(const PicaScreen *engines, int top_engine) {
     C3D_SetBufInfo(&quad_buf);
     C3D_CullFace(GPU_CULL_NONE);
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0); /* the 3D frame clips to its viewport */
     for (int s = 0; s < 2; s++) {
         int e = s ? !top_engine : top_engine;

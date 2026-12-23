@@ -71,6 +71,14 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   read-back), and the 3D renderer returned its last read-back picture when the game had sent no new list. The first
   CPU-composed frame after GPU-composed ones could thus show an older 3D picture. That frame now draws the current list
   again and reads it back (one more 3D drawing per switch, none on the other frames).
+- Pokemon Black 2 (IREO), 3DS: the field's edge marking (the dark outlines of the characters and of the paths) is drawn
+  by the GPU path. `nds_gpu_edge` (IREO only) writes each polygon's ID to the stencil buffer while the 3D is drawn;
+  afterwards the CPU applies the software renderer's rule (a pixel next to a farther pixel of another polygon ID takes
+  the edge colour of its ID, its alpha stays) to the tiled depth/stencil buffer and writes the edge colours into the
+  3D picture, before the read-back or the GPU composition. It needs 24 KB of heap: the game's heap is nearly full,
+  and a first try with 300 KB made a thread stack fail. Each copy waits for citro3d's queue, because
+  `C3D_SyncTextureCopy` can return on the completion event of an earlier transfer (an unfinished copy gave a band of
+  false outlines). The outlines match the software renderer's; 235 frames shown in 5 seconds on the field.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks
