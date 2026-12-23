@@ -67,6 +67,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   with engine A showing a VRAM bank goes through the CPU composition, which keeps the captures (`nds_capture_3d`,
   `nds_capture_blend`: the title's motion blur); the game uses the capture only on the title. Town: 170 frames shown
   in 5 seconds instead of 116; opening 300.
+- Pokemon Black 2 (IREO), 3DS: with `nds_compose_switch`, a GPU-composed frame leaves the 3D picture on the GPU (no
+  read-back), and the 3D renderer returned its last read-back picture when the game had sent no new list. The first
+  CPU-composed frame after GPU-composed ones could thus show an older 3D picture. That frame now draws the current list
+  again and reads it back (one more 3D drawing per switch, none on the other frames).
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

@@ -1033,6 +1033,7 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
 #include "pica.h"
 extern const u32 nds_gpu_compose;
 void gx_release(void);    /* gx3d.c */
+void gx_redraw(void);     /* gx3d.c */
 int gx_gpu_picture(void); /* gx3d.c */
 static int gpu_compose = -1;
 
@@ -1158,6 +1159,14 @@ static void render_once(void) {
         int w = ds_width * k, h = 192 * k;
         int margin = (w - 256 * k) / 2;
         present_back(&back_top, &back_bottom);
+#ifdef __3DS__
+        /* nds_compose_switch (Pokemon Black 2, with nds_capture_3d): a frame with a display capture on, or with engine A
+         * showing a VRAM bank, is composed by the CPU (engine_output keeps the captures); the others by the GPU */
+        extern const u32 nds_compose_switch;
+        int cpu_frame = nds_compose_switch && ((*(const u32 *)(snap.io + 0x64) >> 31) || ((*(const u32 *)snap.io >> 16) & 3) == 2);
+        static int last_gpu; /* the previous frame was composed by the GPU: its 3D picture was not read back */
+        if (cpu_frame && last_gpu) gx_redraw();
+#endif
         const u32 *color3d = gx_render(w, h, k, margin);
         prof_mark(0, &pt);
         static const u8 *ext_a[4], *ext_b[4];
@@ -1170,11 +1179,8 @@ static void render_once(void) {
         u32 pow = *(const u16 *)(snap.io + 0x304);
         u32 *sa = (pow >> 15) ? back_top : back_bottom, *sb = (pow >> 15) ? back_bottom : back_top;
 #ifdef __3DS__
-        /* nds_compose_switch (Pokemon Black 2, with nds_capture_3d): a frame with a display capture on, or with engine A
-         * showing a VRAM bank, is composed by the CPU (engine_output keeps the captures); the others by the GPU */
-        extern const u32 nds_compose_switch;
-        int cpu_frame = nds_compose_switch && ((*(const u32 *)(snap.io + 0x64) >> 31) || ((*(const u32 *)snap.io >> 16) & 3) == 2);
-        if (gpu_compose_on() && !cpu_frame) compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt);
+        last_gpu = gpu_compose_on() && !cpu_frame;
+        if (last_gpu) compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt);
         else
 #endif
         {

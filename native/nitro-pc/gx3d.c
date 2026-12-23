@@ -1285,6 +1285,13 @@ void gx_release(void) {
 
 /* 1 when every 3D picture is drawn by the GPU (known after the first gx_render): no software drawing, no --gpu-check */
 int gx_gpu_picture(void) { return gpu_on == 1 && !gpu_check_every; }
+
+/* nds_compose_switch (gfx.c): a CPU-composed frame after GPU-composed ones; their pictures were never read back, so
+ * the next gx_render draws the current list again instead of returning color_buf as it is */
+static int redraw;
+void gx_redraw(void) { redraw = 1; }
+#else
+static const int redraw = 0;
 #endif
 
 const u32 *gx_render(int w, int h, int k, int margin) {
@@ -1317,7 +1324,10 @@ const u32 *gx_render(int w, int h, int k, int margin) {
     int mid = interp && fresh && last_gap >= 2 && last_gap <= 3 && interp_midpoint();
     int finish = !fresh && final_pending;
     final_pending = mid;
-    if (!fresh && !finish && w == last_w && h == last_h) return color_buf;
+    if (!fresh && !finish && !redraw && w == last_w && h == last_h) return color_buf;
+#ifdef __3DS__
+    redraw = 0;
+#endif
     last_w = w;
     last_h = h;
     cur_state = &list_state[list_shown];
