@@ -5634,6 +5634,7 @@
   "entry_first": true,
   "msr_apsr": true,
   "sub_modes": true,
+  "jump_shift": true,
   "values": {
    "nds_stack_reuse": "1",
    "nds_nvram": "1",

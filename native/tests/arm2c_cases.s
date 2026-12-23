@@ -237,3 +237,38 @@ t_blxsub:                   @ r0 + 2 * r1 by an ARM routine without a symbol (a 
     add r0, r0, r1, lsl #1
     bx lr
     .size t_blxsub, .-t_blxsub
+
+    .arm
+    .org 0x4a0
+    .globl t_duff8
+t_duff8:                    @ copies r2 (0 to 4) bytes from r0 to r1, as NitroSDK's MI_CpuCopy for small sizes:
+    rsb r3, r2, #4          @ a jump into pairs of instructions, 8 bytes per entry (lsl #3)
+    add pc, pc, r3, lsl #3
+    mov r0, r0
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    bx lr
+    .size t_duff8, .-t_duff8
+
+    .org 0x4e0
+    .globl t_cmptab
+t_cmptab:                   @ 0, 1, 2 -> 10, 20, 30, else 99: a table bounded by its cmp, 8 bytes per entry
+    cmp r0, #2
+    addls pc, pc, r0, lsl #3
+    b .Lcmptab_other
+    mov r0, #10
+    bx lr
+    mov r0, #20
+    bx lr
+    mov r0, #30
+    bx lr
+.Lcmptab_other:
+    mov r0, #99
+    bx lr
+    .size t_cmptab, .-t_cmptab

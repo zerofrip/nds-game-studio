@@ -113,6 +113,7 @@ static void *run(void *unused) {
         ld_flags(fl); /* reset: SAVEF of an earlier case must not count */
         struct itimerval t = { .it_value = { .tv_sec = 0, .tv_usec = 500000 } }, off = {{0, 0}, {0, 0}};
         why = 0;
+        nds_cpsr = 0x1F; /* as lift_diff.py's Unicorn: system mode, interrupts on */
         int st = sigsetjmp(jb, 1);
         if (!st) {
             armed = 1;

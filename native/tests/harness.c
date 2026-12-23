@@ -214,6 +214,18 @@ static void test_flags_lifted(void) {
     CHECK_EQ((u32)C2(t_badd, 7, 3), 10);
     CHECK_EQ((u32)C1(t_msrf, 0x20000000u), 1);           /* msr_apsr: msr cpsr_f sets C (was 2: the flags were dropped) */
     CHECK_EQ((u32)C1(t_msrf, 0), 2);
+    /* jump_shift: add pc, pc, r3, lsl #3 enters the n-th pair of instructions (was the n-th instruction) */
+    WR32(0x02100100u, 0x44332211u);
+    WR32(0x02100200u, 0);
+    CHECK_EQ((u32)t_duff8(0x02100100u, 0x02100200u, 2, 0, 0, 0, 0, 0, 0, 0), 0x02100102u);
+    CHECK_EQ(RD32(0x02100200u), 0x2211u);
+    WR32(0x02100200u, 0);
+    CHECK_EQ((u32)t_duff8(0x02100100u, 0x02100200u, 1, 0, 0, 0, 0, 0, 0, 0), 0x02100101u);
+    CHECK_EQ(RD32(0x02100200u), 0x11u);
+    CHECK_EQ((u32)C1(t_cmptab, 0), 10);                  /* jump_shift, table bounded by its cmp: every index */
+    CHECK_EQ((u32)C1(t_cmptab, 1), 20);
+    CHECK_EQ((u32)C1(t_cmptab, 2), 30);
+    CHECK_EQ((u32)C1(t_cmptab, 3), 99);
     CHECK_EQ((u32)C2(t_blxsub, 5, 7), 19);               /* sub_modes: the routine blx reaches is ARM code (was lifted as Thumb) */
     CHECK_EQ((u32)C2(t_bsub, 7, 3), 4);                  /* entry_first: runs from its entry, not from t_badd's body below it (was 10) */
 }

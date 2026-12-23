@@ -196,6 +196,10 @@ class Lifter:
         # function calling mwcc's ARM _ll_sdiv body by blx had it decoded as Thumb (sub_is_thumb)
         self.sub_modes = False
         self.sub_thumb = {}
+        # game key "jump_shift": add pc, pc, rX, lsl #k jumps to entries of 1 << k bytes, not always 4 (NitroSDK's
+        # MI_CpuCopy for 8 bytes or less: pairs ldrb/strb, lsl #3; read as lsl #2 it copied one byte too many or
+        # wrote a stale byte first)
+        self.jump_shift = False
         self.eh_end_catch = None  # adresse de __end_catch : le jeu lance de vraies exceptions C++ (NDS_EH du PRELUDE)
         self.hook_all = False  # chaque fonction traduite passe par HOOK_ENTRY : un mod peut la remplacer
         self.hooked = {}  # (adresse, nom) -> (nom, k) : nds_hook_slot[k] de la fonction (deux overlays peuvent avoir la meme adresse)
@@ -803,7 +807,9 @@ class Lifter:
         reg = idx.reg if idx is not None and idx.type == ARM_OP_REG else None
         creg, count = self.table_limit(ins)
         base = ins.address + (4 if self.cur_thumb else 8)
+        bounded = True  # count = number of index values (cmp); else words of the table found by the scans below
         if creg != reg or not count or count < 2:
+            bounded = False
             # le cmp qui borne la table est parfois loin devant : la table s'arrete au premier mot qui n'est pas un "b"
             count = 0
             while count < 512:
@@ -825,12 +831,20 @@ class Lifter:
         if reg is None or not count or count > 512:
             return None, False
         cases = []
-        # idx deja multiplie par 4 si le decalage est absent : cas ARM classique = lsl #2
-        for i in range(count):
-            target = base + i * 4
-            cases.append("case %d: goto L%08x;" % (i, target))
-            labels.add(target)
-            self.extra_starts.append(target)
+        sh = 2
+        if self.jump_shift and idx.shift.type not in (0, ARM_SFT_LSL):
+            return None, False
+        if self.jump_shift:
+            sh = idx.shift.value if idx.shift.type == ARM_SFT_LSL else 0
+        # index value i -> base + (i << sh), on a whole instruction inside the table
+        i = 0
+        while (i < count) if bounded else ((i << sh) < count * 4):
+            if not (i << sh) & 3:
+                target = base + (i << sh)
+                cases.append("case %d: goto L%08x;" % (i, target))
+                labels.add(target)
+                self.extra_starts.append(target)
+            i += 1
         name = self.rv(ins, reg)
         return "switch (%s) { %s default: nds_unhandled(__func__, 0x%x); }" % (name, " ".join(cases), ins.address), True
 

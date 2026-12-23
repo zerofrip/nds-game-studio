@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Differential test of the ARM -> C translator on a real game: each function of the main module runs on random
-arguments under Unicorn (the original ARM code, ARM946-like) and as lifted C (lift_diff.c), from the same memory; the
-returned r0/r1, the flags of the functions that return flags, and every changed byte of memory are compared.
+"""Differential test of the ARM -> C translator on a real game: each function runs on random arguments under Unicorn
+(the original ARM code, ARM946-like) and as lifted C (lift_diff.c), from the same memory; the returned r0/r1, the
+flags of the functions that return flags, and every changed byte of memory are compared.
 
     python3 native/tests/lift_diff.py --recipe native/games/IREO.json.gz --rom <rom> --out <dir> [-j 8] [--cases 6]
-        [--only 0x0208d294,...] [--seed 1]
+        [--overlays all|12,186] [--no-main] [--only 0x0208d294,...] [--keys jump_shift=0] [--seed 1]
 
-Needs capstone and unicorn (pip install unicorn), cc (Linux). The game keys of patches.json are applied as in
-native_build.py. Everything it writes (lifted C, memory images, report) comes from the rom: keep --out out of the
-repository. Calls that leave the main module, use a system call, cp15 or an unmapped address are skipped, on both sides.
+Needs capstone and unicorn (pip install unicorn), cc (Linux), and a game with "arm_stack". The game keys of
+patches.json are applied and the code is lifted as native_build.py does it ("overlays": "multi": lift_multi, ovsel_);
+an overlay's functions run with that overlay alone in memory. Everything it writes (lifted C, memory images, report)
+comes from the rom: keep --out out of the repository. A call is skipped, on both sides, when under Unicorn it leaves
+the loaded code, makes a system call, enters a function the runtime replaces or one that uses cp15, faults, or makes
+an unaligned access (Unicorn does them as ARMv6). Known differences that are not translator errors: an mrs reading
+the caller's flags (r1_flags, not counted), reads out of a table's range that see the stack, mode changes (msr cpsr_c
+to another mode: banked sp).
 """
 import argparse
 import os
@@ -39,34 +44,34 @@ def game_patches(code):
     return p.get(code, {})
 
 
-def make_lifter(game, patches, funcs):
-    symbols = {a: "f_%08x" % a for a in funcs}
+def make_lifter(game, patches, symbols, sizes):
     code_ptr = {frm for frm, (kind, to) in game.relocs.items() if kind == "load" and (to & ~1) in symbols}
     lf = arm2c.Lifter(game.memory, symbols, None, code_ptr)
     lf.hook_all = False
-    lf.sizes = {a: funcs[a][1] for a in funcs}
+    lf.sizes = sizes
     lf.shared_ranges = [(int(lo, 16), int(hi, 16)) for lo, hi in patches.get("shared_regs", [])]
     lf.arm_stack = bool(patches.get("arm_stack"))
     if "eh_end_catch" in patches:
         lf.eh_end_catch = int(patches["eh_end_catch"], 16)
         lf.arm_stack = False
-    for key in ("armcc_thumb", "mwcc_thumb_switch", "entry_first", "msr_apsr", "sub_modes"):
+    for key in ("armcc_thumb", "mwcc_thumb_switch", "entry_first", "msr_apsr", "sub_modes", "jump_shift"):
         setattr(lf, key, bool(patches.get(key)))
     return lf
 
 
-def lift_all(lf, funcs):
+def lift_single(lf, funcs, names):
+    """As native_build.py without "overlays": "multi"."""
     for _ in range(4):
         before = len(lf.flag_funcs) + len(lf.gosub_funcs)
         lf.unhandled = []
-        done, bodies = set(), {}
-        queue = [(a, "f_%08x" % a, funcs[a][2]) for a in funcs]
+        done, bodies = set(), []
+        queue = [(a, names[a], funcs[a][2]) for a in funcs]
         while queue:
             addr, name, thumb = queue.pop()
             if addr in done:
                 continue
             done.add(addr)
-            bodies[addr] = (name, thumb, lf.lift(name, addr, thumb))
+            bodies.append(lf.lift(name, addr, thumb))
             for sa, sn in list(lf.new_subs.items()):
                 if sa not in done:
                     queue.append((sa, sn, lf.sub_is_thumb(sa, thumb)))
@@ -75,16 +80,22 @@ def lift_all(lf, funcs):
     return bodies
 
 
+BODY = re.compile(r"^u64 (\w+)\(u32 r0", re.M)
+
+
 def runtime_names():
     """Names the runtime defines (nitro-pc/*.c, not static): in a real build they replace the game's function."""
     names = set()
     for src in (HERE.parent / "nitro-pc").glob("*.c"):
         for m in re.finditer(r"^(?!static)[A-Za-z_][\w \t\*]*?\b(\w+)\s*\([^;]*?\)\s*\{", src.read_text(errors="replace"), re.M):
             names.add(m.group(1))
+        names.update(re.findall(r"\bFUNC\((\w+)\)", src.read_text(errors="replace")))  # assembly entries (context.c)
     return names
 
 
-BAD = re.compile(r"nds_swi|nds_cp15|nds_cpsr_changed|nds_unhandled|nds_eh_|extern (?:void|int) ")
+# what the runtime does in its own way: a call that reaches such a function is skipped (emulate: forbidden).
+# nds_unhandled is not here: an instruction the translator left out, on a path the ARM code took, is a finding.
+BAD = re.compile(r"nds_swi|nds_cp15|nds_eh_|extern (?:void|int) ")
 
 
 def write_new(path, text):
@@ -93,7 +104,7 @@ def write_new(path, text):
         path.write_text(text)
 
 
-def write_c(out, lf, bodies, parts):
+def write_c(out, lf, bodies, parts, tail, table):
     head = arm2c.PRELUDE
     if lf.arm_stack:
         head += arm2c.ARM_STACK_PRELUDE
@@ -103,8 +114,10 @@ def write_c(out, lf, bodies, parts):
         head = "#define NDS_EH 1\n" + head
     if not lf.arm_stack and lf.eh_end_catch is None:
         sys.exit("lift_diff: games without arm_stack are not supported yet")
-    protos = "\n".join("extern u64 %s();" % n for n, _, _ in bodies.values()) + "\n"
-    items = [b for _, _, b in sorted(bodies.values())]
+    names = sorted(bodies)
+    called = set(re.findall(r"CALL[FX]\((\w+)\)", "\n".join(bodies.values()))) - {"nds_call_target"}
+    protos = "\n".join("extern u64 %s();" % n for n in sorted(called | set(names)) if not n.startswith("nds_")) + "\n"
+    items = [bodies[n] for n in names]
     size = sum(map(len, items)) // parts + 1
     chunks, cur, n = [], [], 0
     for b in items:
@@ -120,16 +133,15 @@ def write_c(out, lf, bodies, parts):
         if k:
             h = h.replace("u32 nds_xr[14], nds_xr_in;", "extern u32 nds_xr[14], nds_xr_in;", 1)
         p = out / ("lifted_%d.c" % k)
-        write_new(p, h + protos + "\n".join(ch) + "\n")
+        write_new(p, h + protos + "\n".join(ch) + "\n" + (tail if k == len(chunks) - 1 else ""))
         paths.append(p)
-    rows = sorted((a, n) for a, (n, _, _) in bodies.items())
     t = ["typedef unsigned int u32; typedef unsigned long long u64;",
          "extern u32 F_N, F_Z, F_C, F_V;",
          "void ld_flags(u32 *o) { o[0] = F_N; o[1] = F_Z; o[2] = F_C; o[3] = F_V; F_N = F_Z = F_C = F_V = 0; }"]
-    t += ["u64 %s();" % n for _, n in rows]
+    t += ["u64 %s();" % n for _, n in table]
     t.append("const struct { u32 arm; void *x86; } nds_fn_table[] = {")
-    t += ["  {0x%08xu, (void *)%s}," % (a, n) for a, n in rows]
-    t.append("}; const unsigned nds_fn_count = %d;" % len(rows))
+    t += ["  {0x%08xu, (void *)%s}," % (a, n) for a, n in table]
+    t.append("}; const unsigned nds_fn_count = %d;" % len(table))
     write_new(out / "table.c", "\n".join(t) + "\n")
     return paths + [out / "table.c"]
 
@@ -156,10 +168,11 @@ def build(out, srcs, jobs):
 
 
 def regions_of(game, rng):
+    """Main RAM: the module's image, then random words (a quarter of them pointers into the scratch area)."""
     regs = []
     for base, raw in sorted(game.image.values()):
         regs.append([base, bytearray(raw) + bytes(-len(raw) % 64), True])  # whole 64-byte chunks (lift_diff.c)
-    # main RAM after the loaded image: random words, a quarter of them pointers into the scratch area
+
     def noise(n):
         b = bytearray(rng.randbytes(n))
         for i in range(0, n, 16):
@@ -167,14 +180,25 @@ def regions_of(game, rng):
         return b
     main = [r for r in regs if 0x02000000 <= r[0] < 0x02400000]
     if main:
-        end = max(r[0] + len(r[1]) for r in main)
-        end = (end + 0xFFF) & ~0xFFF
+        end = (max(r[0] + len(r[1]) for r in main) + 0xFFF) & ~0xFFF
         if end < 0x02400000:
             regs.append([end, noise(0x02400000 - end), True])
     regs.append([SCRATCH, noise(SCRATCH_SIZE), True])
     regs.append([IO, bytearray(IO_SIZE), True])
     regs.append([STACK, bytearray(STACK_SIZE), False])
     return regs
+
+
+def with_overlay(regs, base, raw):
+    """The regions with one overlay loaded: its image written over the random bytes of main RAM."""
+    out = []
+    for b, data, cmp in regs:
+        lo, hi = max(b, base), min(b + len(data), base + len(raw))
+        if lo < hi:
+            data = bytearray(data)
+            data[lo - b:hi - b] = raw[lo - base:hi - base]
+        out.append([b, data, cmp])
+    return out
 
 
 def arg(rng):
@@ -194,7 +218,7 @@ def arg(rng):
     return SCRATCH + rng.randrange(0, SCRATCH_SIZE // 2, 4)
 
 
-def emulate(regs, cases, code_ranges, limit):
+def emulate(regs, cases, code_ranges, limit, forbidden=frozenset()):
     from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_BLOCK, UC_HOOK_INTR, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
     from unicorn import arm_const as A
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -218,6 +242,10 @@ def emulate(regs, cases, code_ranges, limit):
 
     def on_block(u, addr, size, _):
         if addr == RET:
+            return
+        if addr in forbidden:
+            state["skip"] = "runtime function %08x" % addr
+            u.emu_stop()
             return
         i = bisect.bisect_right(starts, addr) - 1
         if i < 0 or addr >= code_ranges[starts[i]]:
@@ -306,12 +334,15 @@ def main():
     ap.add_argument("-j", type=int, default=8)
     ap.add_argument("--cases", type=int, default=6, help="calls per function")
     ap.add_argument("--only", default="", help="function addresses, comma separated")
+    ap.add_argument("--overlays", default="", help="overlays to test (multi games), comma separated or all; none by default")
+    ap.add_argument("--no-main", action="store_true", help="skip the main module's functions")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--keys", default="", help="game keys to set or clear for this run: entry_first=0,msr_apsr=1")
     ap.add_argument("--limit", type=int, default=200000, help="instructions per call under Unicorn")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    import native_build as nb
     game = recipe.RecipeGame(a.recipe, a.rom)
     patches = dict(game_patches(game.code))
     for kv in filter(None, a.keys.split(",")):
@@ -323,103 +354,129 @@ def main():
         addr = int(addr, 16)
         if addr in game.functions:
             game.functions[addr] = (name, *game.functions[addr][1:])
-    game.overlays = []
-    funcs = {f: game.functions[f] for f in game.main_addrs}
+    multi = patches.get("overlays") == "multi"
+    if not patches.get("overlays"):
+        game.overlays = []
+    if multi:
+        game.functions = {f: game.functions[f] for f in game.main_addrs}
     for at, size in patches.get("entries", {}).items():
         at, size = int(at, 16), int(size, 16)
-        for f, (name, fsize, thumb) in list(funcs.items()):
+        for f, (name, fsize, thumb) in list(game.functions.items()):
             if f < at < f + fsize:
-                funcs[f] = (name, at - f, thumb)
-        funcs[at] = ("func_%08x" % at, size, False)
+                game.functions[f] = (name, at - f, thumb)
+        game.functions[at] = ("func_%08x" % at, size, False)
     for at, size in patches.get("merge", {}).items():
         at, size = int(at, 16), int(size, 16)
-        for f in [f for f in funcs if at < f < at + size]:
-            del funcs[f]
-        name, _, thumb = funcs[at]
-        funcs[at] = (name, size, thumb)
-    lf = make_lifter(game, patches, funcs)
-    print("lifting %d functions" % len(funcs), flush=True)
-    bodies = lift_all(lf, funcs)
-    srcs = write_c(out, lf, bodies, max(1, a.j))
+        for f in [f for f in game.functions if at < f < at + size]:
+            del game.functions[f]
+        name, _, thumb = game.functions[at]
+        game.functions[at] = (name, size, thumb)
+    funcs = game.functions
+    names = {f: "f_%08x" % f for f in funcs}  # no clash with the C library
+    lf = make_lifter(game, patches, dict(names), {f: funcs[f][1] for f in funcs})
+    print("lifting %d functions%s" % (len(funcs), " and the overlays" if multi else ""), flush=True)
+    tail, units = "", {None: {f: names[f] for f in funcs}}
+    table = sorted(names.items())
+    if multi:
+        plan = nb.overlay_plan(game)
+        bodies_list, _ = nb.lift_multi(lf, game, names, sorted(funcs), plan)
+        tail = nb.ovsel_code(game, plan, set(patches.get("overlay_fallback", [])))
+        ov_name = plan[2]
+        for num, ovf in game.ov_functions.items():
+            if num in game.overlay_images:
+                units[num] = {f: ov_name[(num, f)] for f in ovf}
+        table = sorted(list(names.items()) + list(plan[3].items()))
+    else:
+        bodies_list = lift_single(lf, funcs, names)
+    bodies = {}
+    for b in bodies_list:
+        m = BODY.search(b)
+        bodies[m.group(1)] = b
+    srcs = write_c(out, lf, bodies, max(1, a.j), tail, [(x, n) for x, n in table if n in bodies or n.startswith("ovsel_")])
     print("compiling", flush=True)
     runner = build(out, srcs, a.j)
-    # functions whose own code calls the runtime: their calls are skipped (Unicorn runs them, the runtime would not)
-    # callees: direct calls and code pointers (tail calls through a register)
-    direct = {a_: set(int(x, 16) for x in re.findall(r"CALL[FX]\(f_([0-9a-f]{8})\)|/\* &f_([0-9a-f]{8}) \*/", b) for x in x if x)
-              for a_, (_, _, b) in bodies.items()}
-    bad = {a_ for a_, (_, _, b) in bodies.items() if BAD.search(b)}
-    changed = True
-    while changed:
-        changed = False
-        for f, callees in direct.items():
-            if f not in bad and callees & bad:
-                bad.add(f)
-                changed = True
-    # the runtime's own functions replace the game's: neither they nor their callers run as lifted code
+    # the runtime's own functions and the ones that call it in their own code: not run, and a call that reaches one
+    # is skipped under Unicorn; their callers run (names called but not lifted: the runtime too)
+    callees = {n: set(re.findall(r"CALL[FX]\((\w+)\)|/\* &(\w+) \*/", b)) for n, b in bodies.items()}
+    callees = {n: {x for t in c for x in t if x} for n, c in callees.items()}
     rt = runtime_names()
-    replaced = {f for f in funcs if funcs[f][0] in rt}
-    bad |= replaced
-    changed = True
-    while changed:
-        changed = False
-        for f, callees in direct.items():
-            if f not in bad and callees & bad:
-                bad.add(f)
-                changed = True
-    print("replaced by the runtime: %d functions" % len(replaced), flush=True)
+    bad = {n for n, b in bodies.items() if BAD.search(b)}
+    bad |= {names[f] for f in funcs if funcs[f][0] in rt}
+    bad |= {n for n, c in callees.items() if any(x not in bodies and not x.startswith("ovsel_") for x in c)}
+    print("left out (the runtime's own functions, or calling the runtime): %d of %d" % (len(bad), len(bodies)), flush=True)
     only = {int(x, 16) for x in a.only.split(",") if x.strip()}
-    targets = sorted(f for f in funcs if (f in only if only else f not in bad))
+    ovs = sorted(n for n in units if n is not None) if a.overlays == "all" else [int(x) for x in a.overlays.split(",") if x.strip()]
+    order = ([] if a.no_main else [None]) + ovs
     rng = random.Random(a.seed)
-    regs = regions_of(game, rng)
-    cases = []
-    for f in targets:
-        for _ in range(a.cases):
-            cases.append((f | int(funcs[f][2]), arg(rng), arg(rng), arg(rng), arg(rng), STACK + STACK_SIZE - 0x1000))
-    code_ranges = {f: f + max(s, 2) for f, (_, s, _) in funcs.items()}
-    print("emulating %d calls of %d functions (%d skipped: runtime calls)" % (len(cases), len(targets), len(funcs) - len(targets)), flush=True)
-    emu = emulate(regs, cases, code_ranges, a.limit)
-    keep = [i for i, e in enumerate(emu) if e is not None]
-    write_inputs(out, regs, [cases[i] for i in keep])
-    print("running %d lifted calls" % len(keep), flush=True)
-    subprocess.run([str(runner), str(out / "regions.bin"), str(out / "cases.bin"), str(out / "results.bin")], check=True)
-    got = read_results(out / "results.bin", len(keep))
+    base_regs = regions_of(game, rng)
     flag_names = set(lf.flag_funcs)
-    by_func, kinds = {}, {}
-    for i, g in zip(keep, got):
-        c, e = cases[i], emu[i]
-        st, r0, r1, nzcv, mem = g
-        f = c[0] & ~1
-        bad_items = []
-        if st:
-            bad_items.append(("status", {1: "memory fault at %08x", 2: "runtime call / no function at %08x", 3: "timeout%.0s"}[st] % nzcv))
+    main_ranges = {f: f + max(s, 2) for f, (_, s, _) in funcs.items()}
+    by_func, kinds, total, skipped = {}, {}, 0, 0
+    for unit in order:
+        fn = units[unit]
+        targets = sorted(f for f in fn if (f in only if only else fn[f] not in bad))
+        if not targets:
+            continue
+        if unit is None:
+            regs, ranges, info = base_regs, main_ranges, funcs
         else:
-            if r0 != e[0]:
-                bad_items.append(("r0", "%08x want %08x" % (r0, e[0])))
-            if r1 != e[1]:
-                # only N Z C V: an mrs read the caller's flags, which the lifted code does not keep across calls
-                bad_items.append(("r1_flags" if not (r1 ^ e[1]) & 0x0FFFFFFF else "r1", "%08x want %08x" % (r1, e[1])))
-            if "f_%08x" % f in flag_names and nzcv != e[2]:
-                bad_items.append(("flags", "%x want %x" % (nzcv, e[2])))
-            if mem != e[3]:
-                diff = sorted(set(mem) ^ set(e[3]) | {k for k in set(mem) & set(e[3]) if mem[k] != e[3][k]})
-                bad_items.append(("memory", "%d chunks, first %08x" % (len(diff), diff[0])))
-        rec = by_func.setdefault(f, [0, 0, []])
-        rec[0] += 1
-        if any(k != "r1_flags" for k, _ in bad_items):
-            rec[1] += 1
-            for k, _ in bad_items:
-                kinds[k] = kinds.get(k, 0) + 1
-            if len(rec[2]) < 3:
-                rec[2].append(("args %08x %08x %08x %08x" % c[1:5], bad_items))
+            base, raw = game.overlay_images[unit]
+            regs = with_overlay(base_regs, base, raw)
+            info = game.ov_functions[unit]
+            ranges = dict(main_ranges)
+            ranges.update({f: f + max(s, 2) for f, (_, s, _) in info.items()})
+        cases = []
+        for f in targets:
+            for _ in range(a.cases):
+                cases.append((f | int(info[f][2]), arg(rng), arg(rng), arg(rng), arg(rng), STACK + STACK_SIZE - 0x1000))
+        forbidden = {f for f, n in units[None].items() if n in bad}
+        if unit is not None:
+            forbidden |= {f for f, n in fn.items() if n in bad}
+        emu = emulate(regs, cases, ranges, a.limit, forbidden)
+        keep = [i for i, e in enumerate(emu) if e is not None]
+        total += len(keep)
+        skipped += len(cases) - len(keep)
+        if not keep:
+            continue
+        write_inputs(out, regs, [cases[i] for i in keep])
+        subprocess.run([str(runner), str(out / "regions.bin"), str(out / "cases.bin"), str(out / "results.bin")], check=True)
+        got = read_results(out / "results.bin", len(keep))
+        for i, g in zip(keep, got):
+            c, e = cases[i], emu[i]
+            st, r0, r1, nzcv, mem = g
+            f = c[0] & ~1
+            bad_items = []
+            if st:
+                bad_items.append(("status", {1: "memory fault at %08x", 2: "runtime call / no function at %08x", 3: "timeout%.0s"}[st] % nzcv))
+            else:
+                if r0 != e[0]:
+                    bad_items.append(("r0", "%08x want %08x" % (r0, e[0])))
+                if r1 != e[1]:
+                    # only N Z C V: an mrs read the caller's flags, which the lifted code does not keep across calls
+                    bad_items.append(("r1_flags" if not (r1 ^ e[1]) & 0x0FFFFFFF else "r1", "%08x want %08x" % (r1, e[1])))
+                if fn[f] in flag_names and nzcv != e[2]:
+                    bad_items.append(("flags", "%x want %x" % (nzcv, e[2])))
+                if mem != e[3]:
+                    diff = sorted(set(mem) ^ set(e[3]) | {k for k in set(mem) & set(e[3]) if mem[k] != e[3][k]})
+                    bad_items.append(("memory", "%d chunks, first %08x" % (len(diff), diff[0])))
+            rec = by_func.setdefault((unit, f), [0, 0, [], fn[f], info[f][2]])
+            rec[0] += 1
+            if any(k != "r1_flags" for k, _ in bad_items):
+                rec[1] += 1
+                for k, _ in bad_items:
+                    kinds[k] = kinds.get(k, 0) + 1
+                if len(rec[2]) < 3:
+                    rec[2].append(("args %08x %08x %08x %08x" % c[1:5], bad_items))
+        print("  %s: %d functions, %d calls" % ("main" if unit is None else "ov%03d" % unit, len(targets), len(keep)), flush=True)
     lines = []
-    failing = sorted(f for f, r in by_func.items() if r[1])
-    for f in failing:
-        n, k, ex = by_func[f]
-        lines.append("%08x %s%s: %d/%d calls differ" % (f, funcs[f][0], " (thumb)" if funcs[f][2] else "", k, n))
+    failing = sorted((k for k, r in by_func.items() if r[1]), key=lambda k: (-1 if k[0] is None else k[0], k[1]))
+    for k in failing:
+        n, bad_n, ex, name, thumb = by_func[k]
+        lines.append("%s %08x %s%s: %d/%d calls differ" % ("main " if k[0] is None else "ov%03d" % k[0], k[1], name, " (thumb)" if thumb else "", bad_n, n))
         for args, items in ex:
             lines.append("    %s: %s" % (args, "; ".join("%s %s" % it for it in items)))
     summary = "functions run %d, differing %d; calls compared %d (skipped under Unicorn %d); by kind: %s" % (
-        len(by_func), len(failing), len(keep), len(cases) - len(keep), kinds)
+        len(by_func), len(failing), total, skipped, kinds)
     (out / "report.txt").write_text(summary + "\n" + "\n".join(lines) + "\n")
     print(summary)
     print("report:", out / "report.txt")

@@ -131,6 +131,13 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `_ull_mod`) was read as Thumb in overlays 12, 182, 186, 204 and 268, and three SDK routines near the microphone
   and cartridge code were read in the wrong set the other way round. Game key `sub_modes` (IREO only): the routine takes the instruction set its call
   gives.
+- Translator test: `lift_diff.py` also tests the overlays (`--overlays all`), each with only its own code in memory,
+  lifted as the real build does it; a call is skipped only when it really reaches a function the runtime replaces,
+  so the callers of such functions are tested too. Pokemon Black 2: about 11,000 functions run.
+- Pokemon Black 2 (IREO): copies and moves of 8 bytes or less (`MI_CpuCopy`, `MI_CpuMove` of its SDK) jump into a list
+  of 8-byte instruction pairs (`add pc, pc, r3, lsl #3`); the translator took every entry for 4 bytes, so these copies
+  wrote one byte too many or began with a wrong byte. Game key `jump_shift` (IREO only; Super Mario 64 DS and
+  HeartGold have no such jump).
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks
