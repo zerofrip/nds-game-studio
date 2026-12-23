@@ -298,3 +298,29 @@ t_ldrt:                     @ copies the word at r0 to r1, returns the word + r0
     add r0, r2, r0
     bx lr
     .size t_ldrt, .-t_ldrt
+
+    .org 0x580
+    .globl t_qflag
+t_qflag:                    @ Q after qadd r0 + r0, starting from Q clear: 0x08000000 when it saturates, else 0
+    mov r1, #0
+    msr cpsr_f, r1
+    qadd r2, r0, r0
+    mrs r0, cpsr
+    and r0, r0, #0x08000000
+    bx lr
+    .size t_qflag, .-t_qflag
+
+    .org 0x5a0
+    .globl t_litrot
+t_litrot:                   @ ldr from pc + 9: the aligned word 0x11223344, rotated by 8 (0x44112233)
+    ldr r0, [pc, #1]
+    bx lr
+    .word 0x11223344
+    .size t_litrot, .-t_litrot
+
+    .org 0x5c0
+    .globl t_stmwb
+t_stmwb:                    @ stores r1, r2 at r0 & ~3, returns r0 + 8 (a misaligned base keeps its low bits)
+    stmia r0!, {r1, r2}
+    bx lr
+    .size t_stmwb, .-t_stmwb

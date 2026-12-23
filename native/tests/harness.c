@@ -232,6 +232,13 @@ static void test_flags_lifted(void) {
     WR32(0x02100200u, 0);
     CHECK_EQ((u32)C2(t_ldrt, 0x02100100u, 0x02100200u), 0x11223344u + 0x02100104u); /* insn_exact: ldrt/strt (were not translated) */
     CHECK_EQ(RD32(0x02100200u), 0x11223344u);
+    CHECK_EQ((u32)C1(t_qflag, 0x40000000u), 0x08000000u); /* insn_exact: a saturating qadd sets Q, mrs reads it (was 0) */
+    CHECK_EQ((u32)C1(t_qflag, 1), 0);                    /* ... and msr cpsr_f clears it */
+    CHECK_EQ((u32)C1(t_qflag, 0xFFFFFFFFu), 0);          /* -1 + -1 does not saturate */
+    CHECK_EQ((u32)C1(t_qflag, 0x80000000u), 0x08000000u); /* negative saturation sets Q */
+    CHECK_EQ((u32)C1(t_litrot, 0), 0x44112233u);         /* insn_exact: a misaligned literal is the aligned word, rotated */
+    CHECK_EQ((u32)C2(t_stmwb, 0x02100102u, 0x55u), 0x0210010au); /* insn_exact: stm writeback keeps the low bits (was ...08) */
+    CHECK_EQ(RD32(0x02100100u), 0x55u);                  /* ... the stores themselves are aligned */
     CHECK_EQ((u32)C2(t_blxsub, 5, 7), 19);               /* sub_modes: the routine blx reaches is ARM code (was lifted as Thumb) */
     CHECK_EQ((u32)C2(t_bsub, 7, 3), 4);                  /* entry_first: runs from its entry, not from t_badd's body below it (was 10) */
 }

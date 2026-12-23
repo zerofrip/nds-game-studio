@@ -46,7 +46,7 @@ SKIP_MN = re.compile(r"^(b|bl|blx|bx|bxj|svc|swi|bkpt|udf|cdp|cdp2|mcr|mcr2|mcrr
 
 
 def usable(ins):
-    from capstone.arm import ARM_REG_PC, ARM_REG_SP, ARM_REG_LR
+    from capstone.arm import ARM_REG_PC, ARM_REG_SP, ARM_REG_LR, ARM_REG_R0
     base = ins.mnemonic.split(".")[0]
     if SKIP_MN.match(base) or (base.startswith(("b", "cb")) and not base.startswith("bic")):
         return False
@@ -68,6 +68,30 @@ def usable(ins):
     regs = [o.reg for o in ins.operands if o.type == 1]
     if re.match(r"^(s|u)(mull|mlal)", base) and len(regs) == 4 and regs[0] == regs[1]:
         return False
+    # pc in a register-shifted operand, a multiply, swp, or as a load/store index register: unpredictable
+    has_pc = re.search(r"\bpc\b", ins.op_str) is not None
+    if has_pc and any(o.type == 1 and o.shift.type >= 6 for o in ins.operands):  # ARM_SFT_*_REG
+        return False
+    if has_pc and re.match(r"^(lsl|lsr|asr|ror)", base) and len(regs) == 3:  # mov rd, rm, lsl rs
+        return False
+    if has_pc and re.match(r"^(mul|mla|smull|umull|smlal|umlal|smul|smla|swp)", base):
+        return False
+    if any(o.type == 3 and o.mem.index == ARM_REG_PC for o in ins.operands):
+        return False
+    mem_at = next((k for k, o in enumerate(ins.operands) if o.type == 3), None)
+    if mem_at is not None and any(o.type == 1 and o.reg == ARM_REG_PC for o in ins.operands[mem_at + 1:]):
+        return False  # post-indexed by pc
+    if has_pc and re.match(r"^q(d?)(add|sub)", base):
+        return False
+    if re.match(r"^(ldm|stm)", base) and regs and regs[0] == ARM_REG_PC:
+        return False  # pc as the base of ldm/stm
+    # ldm/stm with writeback and the base in the list (stm: unless it is the lowest register): unpredictable
+    if re.match(r"^(ldm|stm)", base) and ins.writeback and regs:
+        listed = regs[1:]
+        num = {ARM_REG_R0 + k: k for k in range(13)}  # capstone ids are not in register order (sp < r0)
+        num.update({ARM_REG_SP: 13, ARM_REG_LR: 14, ARM_REG_PC: 15})
+        if regs[0] in listed and (base.startswith("ldm") or regs[0] != min(listed, key=num.get)):
+            return False
     # writeback to a base register that the instruction also loads: unpredictable
     mem = [o for o in ins.operands if o.type == 3]
     if mem and (ins.writeback or len(ins.operands) > 2 + (base.startswith(("ldrd", "strd")))) and \
@@ -115,6 +139,10 @@ def main():
     ap.add_argument("-j", type=int, default=8)
     ap.add_argument("--off", action="append", default=[],
                     help="leave a translator key off (repeatable), to measure what it fixes")
+    ap.add_argument("--oracle", choices=("unicorn", "interp"), default="unicorn",
+                    help="reference: Unicorn, or the ARMv5TE interpreter of arm-recomp-core (tests misaligned "
+                         "word accesses, which Unicorn runs as a later ARM)")
+    ap.add_argument("--oracle-core", help="arm-recomp-core checkout, for --oracle interp")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -169,15 +197,24 @@ def main():
     regs = [[CODE, code, False], [SBLK, sblk, False], [SCRATCH, scratch, True], [STACK, bytearray(STACK_SIZE), True]]
     cases = [(addr | int(thumb), SBLK + 96 * i, 0, 0, 0, SP) for i, (addr, thumb, _) in enumerate(tests)]
     print("emulating", flush=True)
-    emu = emulate(regs, cases)
+    if a.oracle == "interp":
+        if not a.oracle_core:
+            ap.error("--oracle interp needs --oracle-core")
+        emu = interp_emulate(regs, cases, out, Path(a.oracle_core))
+    else:
+        emu = emulate(regs, cases)
     keep = [i for i, e in enumerate(emu) if e is not None]
     ld.write_inputs(out, regs, [cases[i] for i in keep])
-    print("running %d lifted calls (%d skipped under Unicorn)" % (len(keep), len(cases) - len(keep)), flush=True)
+    print("running %d lifted calls (%d skipped by the reference)" % (len(keep), len(cases) - len(keep)), flush=True)
     subprocess.run([str(runner), str(out / "regions.bin"), str(out / "cases.bin"), str(out / "results.bin")], check=True)
     got = ld.read_results(out / "results.bin", len(keep))
     fails = {}
     for i, g in zip(keep, got):
         addr, thumb, text = tests[i]
+        if addr in unhandled:  # listed below as not translated
+            continue
+        if a.oracle == "interp" and re.match(r"^(str|stm|push)", text) and re.search(r"\bpc\b", text):
+            continue  # the stored pc is implementation defined (the interpreter stores pc + 12)
         st, r0, r1, nzcv, mem = g
         e = emu[i]
         if st:
@@ -226,6 +263,37 @@ def describe(mem, e, thumb):
     if other:
         parts.append("memory %d chunks, first %08x" % (len(other), other[0]))
     return "; ".join(parts) or "same registers"
+
+
+def interp_emulate(regs, cases, out, core):
+    """emulate() with arm-recomp-core's interpreter (insn_oracle.cpp), built once per output folder."""
+    exe = out / "insn_oracle"
+    src = HERE / "insn_oracle.cpp"
+    if not exe.exists() or exe.stat().st_mtime < src.stat().st_mtime:
+        common = core / "common"
+        subprocess.run(["g++", "-std=c++20", "-O2", "-I", str(common), "-I", str(core / "include"), str(src)]
+                       + [str(common / f) for f in ("arm_decode.cpp", "thumb_decode.cpp", "arm_ir.cpp",
+                                                    "interpreter.cpp")] + ["-o", str(exe)], check=True)
+    blob = bytearray(struct.pack("<II", RET, len(regs)))
+    for base, raw, cmp in regs:
+        blob += struct.pack("<III", base, len(raw), int(cmp)) + bytes(raw)
+    blob += struct.pack("<I", len(cases))
+    for addr, r0, _r1, _r2, _r3, sp in cases:
+        blob += struct.pack("<IIII", addr, r0, sp, STRIDE_T)
+    (out / "oracle_in.bin").write_bytes(blob)
+    subprocess.run([str(exe), str(out / "oracle_in.bin"), str(out / "oracle_out.bin")], check=True)
+    data = (out / "oracle_out.bin").read_bytes()
+    res, at = [], 0
+    for _ in cases:
+        st, n = struct.unpack_from("<BI", data, at)
+        at += 5
+        mem = {}
+        for _ in range(n):
+            addr, = struct.unpack_from("<I", data, at)
+            mem[addr] = data[at + 4:at + 68]
+            at += 68
+        res.append(None if st else mem)
+    return res
 
 
 def emulate(regs, cases):

@@ -148,6 +148,16 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   instruction that does not set the flags changed the carry; `ldrt`/`strt` were not translated. Game key
   `insn_exact` (IREO only). The translator also no longer stops on a post-indexed load or store with an `rrx`
   offset.
+- Translator test: `insn_fuzz.py --oracle interp --oracle-core DIR` checks the lifted instructions against the
+  ARMv5TE reference interpreter of arm-recomp-core (https://github.com/mstan/arm-recomp-core, MIT; given as a
+  path, nothing of it is copied) instead of Unicorn. It also tests misaligned word loads and stores, which Unicorn
+  runs as a later ARM, so about 11% more cases are compared. Both references now leave out the forms ARMv5 leaves
+  unpredictable (pc in a register shift, a multiply, `swp` or as an index register; `ldm`/`stm` writeback with the
+  base in the list).
+- Pokemon Black 2 (IREO), game key `insn_exact`: the saturation flag Q is kept (set by `qadd`, `qsub`, `qdadd`,
+  `qdsub` and by an overflowing `smla`/`smlaw`, read by `mrs`, written by `msr`; it was always 0), and an ARM
+  `ldr rX, [pc, #n]` that reads a misaligned word gets the aligned word rotated, as the ARM9 does. An `ldm`/`stm`
+  with writeback on a misaligned base keeps the low bits of the base (it wrote back the aligned address).
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

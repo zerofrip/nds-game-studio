@@ -26,6 +26,7 @@ COND = {
 }
 LOGIC = {"and", "orr", "eor", "bic", "mov", "mvn", "tst", "teq"}
 ARITH = {"add", "adc", "sub", "sbc", "rsb", "rsc", "cmp", "cmn"}
+Q_SET = "nds_cpsr|=0x08000000u;"  # sets the sticky Q flag (insn_exact: qadd, smla... saturate or overflow)
 FLAGGED = LOGIC | ARITH | {"mul", "mla", "umull", "smull", "umlal", "smlal", "lsl", "lsr", "asr", "ror", "neg", "rrx"}
 SHIFT_ALIAS = {"lsl": "LSL", "lsr": "LSR", "asr": "ASR", "ror": "ROR"}
 STACK_ARGS = 10  # mots de pile passes a chaque appel ; AL7E en lit jusqu'a 9 (fonctions de formatage a la printf)
@@ -375,12 +376,18 @@ class Lifter:
             half = lambda r, w: "(s32)(s16)(%s>>16)" % r if w == "t" else "(s32)(s16)%s" % r
             d = rv(ops[0])
             s = "%s * %s" % (half(rv(ops[1]), m.group(2)), half(rv(ops[2]), m.group(3)))
+            if self.insn_exact and m.group(1) == "smla":  # an accumulate that overflows sets Q
+                return ("{s64 _s=(s64)(%s)+(s64)(s32)%s; if(_s!=(s32)_s) %s %s=(u32)_s;}"
+                        % (s, rv(ops[3]), Q_SET, d)), False
             return "%s = %s%s;" % (d, s, " + " + rv(ops[3]) if m.group(1) == "smla" else ""), False
         m = re.fullmatch(r"(smulw|smlaw)([bt])", mn)
         if m:
             half = "(s32)(s16)(%s>>16)" % rv(ops[2]) if m.group(2) == "t" else "(s32)(s16)%s" % rv(ops[2])
             d = rv(ops[0])
             s = "(u32)(((s64)(s32)%s * %s) >> 16)" % (rv(ops[1]), half)
+            if self.insn_exact and m.group(1) == "smlaw":
+                return ("{s64 _s=(s64)(s32)%s+(s64)(s32)%s; if(_s!=(s32)_s) %s %s=(u32)_s;}"
+                        % (s, rv(ops[3]), Q_SET, d)), False
             return "%s = %s%s;" % (d, s, " + " + rv(ops[3]) if m.group(1) == "smlaw" else ""), False
         if mn in ("smlalbb", "smlalbt", "smlaltb", "smlaltt"):
             half = lambda r, w: "(s64)(s16)(%s>>16)" % r if w == "t" else "(s64)(s16)%s" % r
@@ -391,9 +398,16 @@ class Lifter:
             return "%s = CLZ(%s);" % (rv(ops[0]), rv(ops[1])), False
         if mn in ("qadd", "qsub"):
             sign = "+" if mn == "qadd" else "-"
+            if self.insn_exact:  # saturation sets Q
+                return ("{s64 _s=(s64)(s32)%s %s (s64)(s32)%s; if(_s!=SAT32(_s)) %s %s=SAT32(_s);}"
+                        % (rv(ops[1]), sign, rv(ops[2]), Q_SET, rv(ops[0]))), False
             return "%s = SAT32((s64)(s32)%s %s (s64)(s32)%s);" % (rv(ops[0]), rv(ops[1]), sign, rv(ops[2])), False
         if mn in ("qdadd", "qdsub"):
             sign = "+" if mn == "qdadd" else "-"
+            if self.insn_exact:
+                return ("{s64 _d=2*(s64)(s32)%s; if(_d!=SAT32(_d)) %s s64 _s=(s64)(s32)%s %s (s64)SAT32(_d);"
+                        " if(_s!=SAT32(_s)) %s %s=SAT32(_s);}"
+                        % (rv(ops[2]), Q_SET, rv(ops[1]), sign, Q_SET, rv(ops[0]))), False
             return "%s = SAT32((s64)(s32)%s %s (s64)SAT32(2*(s64)(s32)%s));" % (rv(ops[0]), rv(ops[1]), sign, rv(ops[2])), False
         if mn in ("ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldrd", "str", "strb", "strh", "strd"):
             return self.loadstore(ins, mn, ops, labels)
@@ -415,6 +429,8 @@ class Lifter:
             s = "{u32 _v=%s;" % val
             if "f" in fields:
                 s += " n=_v>>31; z=(_v>>30)&1; c=(_v>>29)&1; v=(_v>>28)&1;"
+                if self.insn_exact:  # Q, read back by mrs
+                    s += " nds_cpsr=(nds_cpsr&~0x08000000u)|(_v&0x08000000u);"
             if "c" in fields:
                 s += " nds_cpsr=(nds_cpsr&~0xFFu)|(_v&0xFF); nds_cpsr_changed();"
             return s + "}", False
@@ -505,6 +521,12 @@ class Lifter:
         # pool litteral
         if mn == "ldr" and mem.mem.base == ARM_REG_PC and not mem.mem.index:
             addr = ((ins.address + (4 if self.cur_thumb else 8)) & ~3) + mem.mem.disp
+            if self.insn_exact and addr & 3:
+                # ARM: a misaligned literal reads the aligned word, rotated (as every misaligned ldr)
+                raw = self.memory(addr & ~3, 4)
+                if raw is not None:
+                    v, r = int.from_bytes(raw, "little"), 8 * (addr & 3)
+                    return "%s = 0x%xu;" % (d, ((v >> r) | (v << (32 - r))) & 0xFFFFFFFF), False
             lit = self.literal(addr)
             if lit is not None:
                 return "%s = %s;" % (d, lit), False
@@ -565,6 +587,10 @@ class Lifter:
         n = len(regs)
         start = {"ia": "_a", "ib": "_a+4", "da": "_a-%d" % (4 * (n - 1)), "db": "_a-%d" % (4 * n)}[mode]
         end = {"ia": "_a+%d" % (4 * n), "ib": "_a+%d" % (4 * n), "da": "_a-%d" % (4 * n), "db": "_a-%d" % (4 * n)}[mode]
+        if self.insn_exact and base != "sp":  # sp is always aligned
+            # the writeback keeps the low bits of a misaligned base (only the accesses are aligned); the base is
+            # still the original one here (a loaded base is not written back)
+            end = "%s%s%d" % (base, "+" if mode in ("ia", "ib") else "-", 4 * n)
         s = "{u32 _a=%s&~3u; u32 _p=%s;" % (base, start)
         returns = False
         if load:
