@@ -5,6 +5,12 @@ flags of the functions that return flags, and every changed byte of memory are c
 
     python3 native/tests/lift_diff.py --recipe native/games/IREO.json.gz --rom <rom> --out <dir> [-j 8] [--cases 6]
         [--overlays all|12,186] [--no-main] [--only 0x0208d294,...] [--keys jump_shift=0] [--seed 1]
+        [--state game.noo]
+
+With --state (a NooDS save state of the game) the calls run on the memory the game had (main RAM, ITCM, DTCM, shared
+WRAM, palettes, OAM), half of the pointer arguments are real pointers found in that RAM, and a function whose calls
+all fault runs again with mostly real pointers: about half as many functions again are reached as on random memory.
+The report lists why calls were skipped (faults by the top byte of the address).
 
 Needs capstone and unicorn (pip install unicorn), cc (Linux), and a game with "arm_stack". The game keys of
 patches.json are applied and the code is lifted as native_build.py does it ("overlays": "multi": lift_multi, ovsel_);
@@ -167,10 +173,13 @@ def build(out, srcs, jobs):
     return runner
 
 
-def regions_of(game, rng):
-    """Main RAM: the module's image, then random words (a quarter of them pointers into the scratch area)."""
+def regions_of(game, rng, state=None):
+    """Main RAM: the module's image, then random words (a quarter of them pointers into the scratch area); with a
+    save state, the memory the state saved instead."""
     regs = []
-    for base, raw in sorted(game.image.values()):
+    if state:
+        regs = state_regions(game, state)
+    for base, raw in sorted(game.image.values()) if not state else []:
         regs.append([base, bytearray(raw) + bytes(-len(raw) % 64), True])  # whole 64-byte chunks (lift_diff.c)
 
     def noise(n):
@@ -179,13 +188,42 @@ def regions_of(game, rng):
             struct.pack_into("<I", b, i, SCRATCH + rng.randrange(0, SCRATCH_SIZE // 2, 4))
         return b
     main = [r for r in regs if 0x02000000 <= r[0] < 0x02400000]
-    if main:
+    if main and not state:
         end = (max(r[0] + len(r[1]) for r in main) + 0xFFF) & ~0xFFF
         if end < 0x02400000:
             regs.append([end, noise(0x02400000 - end), True])
     regs.append([SCRATCH, noise(SCRATCH_SIZE), True])
     regs.append([IO, bytearray(IO_SIZE), True])
     regs.append([STACK, bytearray(STACK_SIZE), False])
+    return regs
+
+
+def state_regions(game, path):
+    """Memory of a NooDS save state (.noo) of this game: main RAM, ITCM, DTCM and shared WRAM, as the game had them.
+    The state is a list of component states; its main RAM is found by the start of the main module, and the ARM9
+    memories follow it (Memory::saveState: ram 4 MB, wram 32 KB, instrTcm 32 KB, dataTcm 16 KB, wram7, wifiRam,
+    palette 2 KB, vramA-I, oam 2 KB). VRAM is left out (its banks are mapped by VRAMCNT)."""
+    data = Path(path).read_bytes()
+    base, raw = min((v for v in game.image.values() if 0x02000000 <= v[0] < 0x02400000), key=lambda v: v[0])
+    at = data.find(bytes(raw[:256]))
+    if at < 0:
+        sys.exit("%s: the main module is not in this state's RAM" % path)
+    at -= base - 0x02000000
+    ram = bytearray(data[at:at + 0x400000])
+    wram = bytearray(data[at + 0x400000:at + 0x408000])
+    itcm = bytearray(data[at + 0x408000:at + 0x410000])
+    dtcm = bytearray(data[at + 0x410000:at + 0x414000])
+    pal = at + 0x426000  # after wram7 (64 KB) and wifiRam (8 KB); then vramA-I (0xA4000 bytes), then oam
+    palette, oam = bytearray(data[pal:pal + 0x800]), bytearray(data[pal + 0xA4800:pal + 0xA5000])
+    itcm_at = next((b for b, _ in game.image.values() if 0x01000000 <= b < 0x02000000), 0x01FF8000) & ~0x7FFF
+    dtcm_at = next((b for b, _ in game.image.values() if 0x02400000 < b < 0x03000000 and b & 0x3FFF == 0), 0x027E0000)
+    regs = [[itcm_at, itcm, True], [0x02000000, ram, True], [0x027FF000, bytearray(ram[0x3FF000:]), True],
+            [dtcm_at, dtcm, True], [0x03000000, wram, True], [0x05000000, palette, True], [0x07000000, oam, True]]
+    taken = [(b, b + len(r)) for b, r, _ in regs]
+    for b, r in sorted(game.image.values()):  # what else the module loads (VRAM...), where the state has nothing
+        if not any(lo < b + len(r) and b < hi for lo, hi in taken):
+            regs.append([b, bytearray(r) + bytes(-len(r) % 64), True])
+    REAL_PTRS[:] = sorted({v for (v,) in struct.iter_unpack("<I", bytes(ram)) if 0x02000000 <= v < 0x02400000 and not v & 3})
     return regs
 
 
@@ -201,8 +239,13 @@ def with_overlay(regs, base, raw):
     return out
 
 
+REAL_PTRS = []  # --state: words of the saved main RAM that point into it (real object pointers)
+
+
 def arg(rng):
     k = rng.randrange(8)
+    if k >= 6 and REAL_PTRS and rng.random() < 0.5:
+        return rng.choice(REAL_PTRS)
     if k == 0:
         return rng.choice((0, 1, 2, 0xFFFFFFFF))
     if k == 1:
@@ -218,7 +261,8 @@ def arg(rng):
     return SCRATCH + rng.randrange(0, SCRATCH_SIZE // 2, 4)
 
 
-def emulate(regs, cases, code_ranges, limit, forbidden=frozenset()):
+def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None):
+    """reasons: a dict counting why calls were skipped (the reason without its address)."""
     from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_BLOCK, UC_HOOK_INTR, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
     from unicorn import arm_const as A
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -261,6 +305,11 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset()):
         if addr & (size - 1) and "skip" not in state:
             state["skip"] = "unaligned access at %08x" % addr
             u.emu_stop()
+    def on_unmapped(u, access, addr, size, value, _):
+        state["fault_at"] = addr
+        return False
+    from unicorn import UC_HOOK_MEM_UNMAPPED
+    uc.hook_add(UC_HOOK_MEM_UNMAPPED, on_unmapped)
     uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, on_mem)
     uc.hook_add(UC_HOOK_BLOCK, on_block)
     uc.hook_add(UC_HOOK_INTR, on_intr)
@@ -280,9 +329,17 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset()):
             uc.emu_start(addr, RET, count=limit)
         except UcError as e:
             state["skip"] = "fault: %s" % e
+            if "fault_at" in state:  # the region of the address, by its top 8 bits (a fault, for the report)
+                state["skip"] = "fault in %02xxxxxxx" % (state["fault_at"] >> 24)
         if not state and (uc.reg_read(A.UC_ARM_REG_PC) & ~1) != RET:
             state["skip"] = "over %d instructions" % limit
         if state:
+            if reasons is not None:
+                why = re.sub(r" (at )?[0-9a-f]{8}$| \(.*$|: .*$", "", state["skip"]) if "fault_at" not in state \
+                    else state["skip"]
+                if why == "over %d instructions" % limit:
+                    why = "over the instruction limit"
+                reasons[why] = reasons.get(why, 0) + 1
             results.append(None)
             continue
         cpsr = uc.reg_read(A.UC_ARM_REG_CPSR)
@@ -339,6 +396,8 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--keys", default="", help="game keys to set or clear for this run: entry_first=0,msr_apsr=1")
     ap.add_argument("--limit", type=int, default=200000, help="instructions per call under Unicorn")
+    ap.add_argument("--state", help="NooDS save state (.noo) of the game: run on its memory, with real pointers as "
+                                    "arguments, instead of random memory")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -408,10 +467,10 @@ def main():
     ovs = sorted(n for n in units if n is not None) if a.overlays == "all" else [int(x) for x in a.overlays.split(",") if x.strip()]
     order = ([] if a.no_main else [None]) + ovs
     rng = random.Random(a.seed)
-    base_regs = regions_of(game, rng)
+    base_regs = regions_of(game, rng, a.state)
     flag_names = set(lf.flag_funcs)
     main_ranges = {f: f + max(s, 2) for f, (_, s, _) in funcs.items()}
-    by_func, kinds, total, skipped = {}, {}, 0, 0
+    by_func, kinds, total, skipped, reasons = {}, {}, 0, 0, {}
     for unit in order:
         fn = units[unit]
         targets = sorted(f for f in fn if (f in only if only else fn[f] not in bad))
@@ -432,7 +491,16 @@ def main():
         forbidden = {f for f, n in units[None].items() if n in bad}
         if unit is not None:
             forbidden |= {f for f, n in fn.items() if n in bad}
-        emu = emulate(regs, cases, ranges, a.limit, forbidden)
+        emu = emulate(regs, cases, ranges, a.limit, forbidden, reasons)
+        if REAL_PTRS:
+            # with a state: the calls of a function none of whose calls ran are made again with mostly real pointers
+            # as arguments (the faults come from integers and null used as pointers); retries count as calls
+            ptr = lambda: rng.choice(REAL_PTRS) if rng.random() < 0.75 else arg(rng)
+            ran = {c[0] for c, e in zip(cases, emu) if e is not None}
+            retry = [(c[0], ptr(), ptr(), ptr(), ptr(), c[5]) for c in cases if c[0] not in ran]
+            if retry:
+                cases = cases + retry
+                emu = emu + emulate(regs, retry, ranges, a.limit, forbidden, reasons)
         keep = [i for i, e in enumerate(emu) if e is not None]
         total += len(keep)
         skipped += len(cases) - len(keep)
@@ -477,6 +545,7 @@ def main():
             lines.append("    %s: %s" % (args, "; ".join("%s %s" % it for it in items)))
     summary = "functions run %d, differing %d; calls compared %d (skipped under Unicorn %d); by kind: %s" % (
         len(by_func), len(failing), total, skipped, kinds)
+    summary += "\nskipped: " + ", ".join("%s %d" % kv for kv in sorted(reasons.items(), key=lambda kv: -kv[1]))
     (out / "report.txt").write_text(summary + "\n" + "\n".join(lines) + "\n")
     print(summary)
     print("report:", out / "report.txt")

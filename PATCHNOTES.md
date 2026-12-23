@@ -158,6 +158,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `qdsub` and by an overflowing `smla`/`smlaw`, read by `mrs`, written by `msr`; it was always 0), and an ARM
   `ldr rX, [pc, #n]` that reads a misaligned word gets the aligned word rotated, as the ARM9 does. An `ldm`/`stm`
   with writeback on a misaligned base keeps the low bits of the base (it wrote back the aligned address).
+- Translator test on a real game: `lift_diff.py --state <NooDS save state>` runs the functions on the memory the game
+  had when the state was saved, with real pointers of that memory as arguments, and retries with real pointers a
+  function whose calls all faulted. Pokemon Black 2 main module: 5,199 functions run instead of 3,348 on random
+  memory (18,237 calls compared instead of 11,529); with the overlays about 19,600 functions instead of 10,982, with no
+  new difference. The report now lists why calls were skipped.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks
