@@ -93,6 +93,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   no room left for a fourth 1 MB thread stack: `nds_thread_stack` (KB, IREO only: 256) sets the size of the game's
   thread stacks; measured on the console, its threads use at most 2 KB. Checked on the console: Hugh's battle,
   send-out, commands and a turn; about 138 frames shown in 5 seconds.
+- Pokemon Black 2 (IREO): the battle background no longer has a black wedge in front. The ground plane reaches behind
+  the camera (a vertex with w < 0), and the default front/back test, which corrects the sign for such a polygon,
+  dropped it as a back face. IREO now uses the DS's own test (`nds_cull_det`, already used by Super Mario 64 DS).
+  Checked on the console: the battle ground is whole and the field is unchanged.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks
