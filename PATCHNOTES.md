@@ -87,6 +87,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   The generated C read the target into `_t` and passed `_t` to `CALLF`, which declares its own `_t`: the call used the
   macro's uninitialised variable (gcc gave 0). Renamed; new case `t_veneer` in `arm2c_test.py`. Of the games built
   on the 3DS only Pokemon Black 2 has such veneers (71); Super Mario 64 DS and HeartGold translate as before.
+- Pokemon Black 2 (IREO): the first battle starts. The battle's overlay 169 (field effect handlers) is loaded by the
+  game into VRAM bank H (LCDC, 0x06898020) and was missing from the recipe, made from an older state of the decomp:
+  it is added from the current one (the rest of the recipe is unchanged). With the larger program, the 3DS heap had
+  no room left for a fourth 1 MB thread stack: `nds_thread_stack` (KB, IREO only: 256) sets the size of the game's
+  thread stacks; measured on the console, its threads use at most 2 KB. Checked on the console: Hugh's battle,
+  send-out, commands and a turn; about 138 frames shown in 5 seconds.
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

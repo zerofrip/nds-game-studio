@@ -362,7 +362,10 @@ static void thread_tramp(u32 ctx) {
 
 void OS_InitContext(u32 ctx, u32 pc, u32 sp) {
     u32 *c = (u32 *)DS(ctx);
-    enum { STACK = 1 << 20 };
+    /* nds_thread_stack (KB, Pokemon Black 2): smaller thread stacks. Its heap on the 3DS is nearly full, and with the
+     * battle's overlay 169 a 1 MB stack no longer fitted; its threads used at most 2 KB (measured on the console). */
+    extern const u32 nds_thread_stack;
+    const u32 STACK = nds_thread_stack ? nds_thread_stack << 10 : 1u << 20;
     extern u8 *nds_ctx_reuse(u32 ctx, u32 size);
     u8 *st = nds_ctx_reuse(ctx, STACK);
     nds_ctx_init(ctx, st ? st : stack_alloc(STACK), STACK, thread_tramp, pc);
