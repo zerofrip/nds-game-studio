@@ -72,7 +72,7 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   CPU-composed frame after GPU-composed ones could thus show an older 3D picture. That frame now draws the current list
   again and reads it back (one more 3D drawing per switch, none on the other frames).
 - Pokemon Black 2 (IREO), 3DS: the field's edge marking (the dark outlines of the characters and of the paths) is drawn
-  by the GPU path. `nds_gpu_edge` (IREO only) writes each polygon's ID to the stencil buffer while the 3D is drawn;
+  by the GPU path. `nds_gpu_edge` (IREO; IPKE since) writes each polygon's ID to the stencil buffer while the 3D is drawn;
   afterwards the CPU applies the software renderer's rule (a pixel next to a farther pixel of another polygon ID takes
   the edge colour of its ID, its alpha stays) to the tiled depth/stencil buffer and writes the edge colours into the
   3D picture, before the read-back or the GPU composition. It needs 24 KB of heap: the game's heap is nearly full,
@@ -192,6 +192,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `nds_semi_paint` (IPKE only) paints the layers as usual and blends a semi-transparent object pixel with the layer
   painted under it when that layer is a second target. Checked on the console against the search: 841,344 lines,
   no differing pixel. New Bark Town's first event: about 290 frames shown in 5 seconds instead of about 192.
+- Pokemon HeartGold (IPKE), 3DS: the outlines of the 3D field (furniture, houses, the windmill) are drawn. The game
+  turns on edge marking, which the GPU path left out; `nds_gpu_edge` (as for Pokemon Black 2, now set for IPKE too)
+  applies the DS rule after the 3D is drawn. Checked on the console (room, house, New Bark Town). It costs about 4 ms
+  a frame: New Bark Town shows about 235 frames in 5 seconds instead of about 290.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a
