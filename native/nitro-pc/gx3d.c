@@ -1157,7 +1157,7 @@ static int gpu_render(const Raster *ra) {
             nds_log("3D: the GPU cannot be used, software drawing");
         }
         extern const u32 nds_gpu_edge;
-        if (gpu_on && nds_gpu_edge) pica_edge_init();
+        if (gpu_on && nds_gpu_edge) pica_edge_init(nds_gpu_edge);
         if (gpu_on && gpu_check_every) gpu_buf = os_mem_alloc(0, MAX_W * MAX_H * 4);
     }
     if (!gpu_on || ra->w != 256 || ra->h != 192) return 0;

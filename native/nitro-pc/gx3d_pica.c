@@ -133,6 +133,16 @@ static int edge_on, edge_pending, edge_failed;
 static u32 edge_word[8]; /* the edge colours as target words (bytes A, B, G, R), alpha 0 */
 static u8 *edge_mark;    /* by tiled index, 4 bits a pixel: 0, or 1 + the edge colour of an edge pixel */
 static u16 edge_col[W];  /* the tiled index of column x in row 0 (Morton bits of x, tile column) */
+/* nds_gpu_edge 2: the marks go to edge_ov, a texture of the target's tiled layout in the linear heap (the CPU may
+ * not write the target, it lies in VRAM), which the GPU draws over the target: no copy of the colour buffer */
+static u32 *edge_ov;     /* by tiled index: 0, or the edge colour with alpha 255 */
+static u32 *edge_list;   /* the tiled indexes marked last time, to clear them */
+static int edge_nlist;   /* > EDGE_LIST: too many, the whole of edge_ov is cleared */
+#define EDGE_LIST (W * H / 4)
+static C3D_Tex edge_tex;
+static GVtx *edge_quad;
+static C3D_BufInfo edge_buf;
+static void tex_alias(C3D_Tex *t, void *data);
 
 static void apply(const Key *k) {
     C3D_DepthTest(true, k->depth_equal ? GPU_LEQUAL : GPU_LESS, k->depth_write ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
@@ -190,7 +200,7 @@ void pica_begin(const PicaFrame *f) {
     C3D_CullFace(GPU_CULL_NONE); /* gx3d.c has culled */
     u32 c = f->clear;
     float d = f->clear_depth < 0 ? 0 : f->clear_depth > 1 ? 1 : f->clear_depth;
-    edge_on = f->edge && edge_mark;
+    edge_on = f->edge && (edge_mark || edge_ov);
     edge_pending = edge_on;
     if (edge_on) {
         for (int i = 0; i < 8; i++) edge_word[i] = __builtin_bswap32(f->edge_color[i]) & 0xFFFFFF00u;
@@ -274,16 +284,40 @@ void pica_submit(void) {
     pica_stage = 2;
 }
 
-/* nds_gpu_edge: once, after pica_init */
-void pica_edge_init(void) {
-    if (ready != 1 || edge_mark || edge_failed) return;
+/* nds_gpu_edge: once, after pica_init; mode 2 draws the marks by the GPU (falls back to mode 1 without the memory) */
+void pica_edge_init(unsigned mode) {
+    if (ready != 1 || edge_mark || edge_ov || edge_failed) return;
+    for (int x = 0; x < W; x++) edge_col[x] = (u16)((x >> 3) * 64 + morton[x & 7]);
+    if (mode == 2) {
+        edge_ov = linearAlloc(W * H * 4);
+        edge_list = malloc(EDGE_LIST * sizeof *edge_list);
+        edge_quad = linearAlloc(4 * sizeof(GVtx));
+        if (edge_ov && edge_list && edge_quad) {
+            memset(edge_ov, 0, W * H * 4);
+            edge_nlist = 0;
+            /* the whole target; texture rows from the top: t = 1 - row / 256 (rows 192..255 are never sampled) */
+            static const float corner[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+            for (int i = 0; i < 4; i++)
+                edge_quad[i] = (GVtx){corner[i][0], corner[i][1], -0.5f, 1, 1, 1, 1, 1, (corner[i][0] + 1) * 0.5f,
+                                      corner[i][1] > 0 ? 1.0f : 1.0f - (float)H / 256};
+            GSPGPU_FlushDataCache(edge_quad, 4 * sizeof(GVtx));
+            BufInfo_Init(&edge_buf);
+            BufInfo_Add(&edge_buf, edge_quad, sizeof(GVtx), 3, 0x210);
+            tex_alias(&edge_tex, edge_ov);
+            return;
+        }
+        if (edge_ov) linearFree(edge_ov);
+        if (edge_quad) linearFree(edge_quad);
+        free(edge_list);
+        edge_ov = 0;
+        nds_log("3D: no memory for the edge marking by the GPU, by the CPU");
+    }
     edge_mark = malloc(W * H / 2);
     if (!edge_mark) {
         edge_failed = 1;
         nds_log("3D: no memory for the edge marking");
         return;
     }
-    for (int x = 0; x < W; x++) edge_col[x] = (u16)((x >> 3) * 64 + morton[x & 7]);
 }
 
 /* the last C3D_SyncDisplayTransfer / C3D_SyncTextureCopy has ended when this returns. They wait for the PPF event,
@@ -307,11 +341,16 @@ static inline u32 edge_row(int y) { return (u32)(y >> 3) * (W >> 3) * 64 + morto
  * polygon ID and is farther takes the edge colour of its own ID / 8, its alpha stays. The depth/stencil buffer and
  * then the colour buffer are copied as they are (tiled) into readback, the changed colours copied back. The test is the
  * same whichever way the rows run, so only the tiling is undone. Waits for the drawing (outside a citro3d frame). */
+static void edge_pass_gpu(const u32 *dep);
 static void edge_pass(void) {
     edge_pending = 0;
     edge_copy((u32 *)target->frameBuf.depthBuf, readback);
     svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4);
     const u32 *dep = readback;
+    if (edge_ov) {
+        edge_pass_gpu(dep);
+        return;
+    }
     memset(edge_mark, 0, W * H / 2);
     int changed = 0;
     for (int y = 1; y < H - 1; y++) {
@@ -338,6 +377,50 @@ static void edge_pass(void) {
     }
     svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4);
     edge_copy(readback, (u32 *)target->frameBuf.colorBuf);
+}
+
+/* nds_gpu_edge 2: the same test, the marks into edge_ov, then one quad over the target: rgb from edge_ov where its
+ * alpha is not 0, the target's alpha stays */
+static void edge_pass_gpu(const u32 *dep) {
+    if (edge_nlist > EDGE_LIST) memset(edge_ov, 0, W * H * 4);
+    else
+        for (int i = 0; i < edge_nlist; i++) edge_ov[edge_list[i]] = 0;
+    int n = 0;
+    for (int y = 1; y < H - 1; y++) {
+        u32 r = edge_row(y), up = edge_row(y - 1), down = edge_row(y + 1);
+        for (int x = 1; x < W - 1; x++) {
+            u32 at = r + edge_col[x];
+            u32 d = dep[at], id = d >> 24, z = d & 0xFFFFFF;
+            u32 n0 = dep[r + edge_col[x - 1]], n1 = dep[r + edge_col[x + 1]], n2 = dep[up + edge_col[x]], n3 = dep[down + edge_col[x]];
+            if (((n0 >> 24) != id && z < (n0 & 0xFFFFFF)) || ((n1 >> 24) != id && z < (n1 & 0xFFFFFF)) ||
+                ((n2 >> 24) != id && z < (n2 & 0xFFFFFF)) || ((n3 >> 24) != id && z < (n3 & 0xFFFFFF))) {
+                edge_ov[at] = edge_word[(id & 63) >> 3] | 0xFF;
+                if (n < EDGE_LIST) edge_list[n] = at;
+                n++;
+            }
+        }
+    }
+    edge_nlist = n;
+    if (!n) return;
+    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)edge_ov, W * H * 4);
+    C3D_FrameBegin(0);
+    C3D_FrameDrawOn(target);
+    C3D_BindProgram(&prog);
+    C3D_SetAttrInfo(&attr);
+    C3D_SetBufInfo(&edge_buf);
+    C3D_CullFace(GPU_CULL_NONE);
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
+    C3D_AlphaTest(true, GPU_GREATER, 0);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ZERO, GPU_ONE);
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_TexBind(0, &edge_tex);
+    C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, 0, 0);
+    C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    C3D_DrawArrays(GPU_TRIANGLE_STRIP, 0, 4);
+    C3D_FrameEnd(GX_CMDLIST_FLUSH);
 }
 
 void pica_finish(unsigned int *out) {

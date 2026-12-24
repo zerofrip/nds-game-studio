@@ -36,7 +36,7 @@ void pica_poly(const PicaPoly *p);
 void pica_submit(void);        /* starts the drawing on the GPU */
 void pica_finish(unsigned int *out); /* waits for it; out: 256x192 RGBA 8 bits, R in the low byte, top row first */
 void pica_tex_flush(void);     /* the decoded textures changed: forget the GPU copies */
-void pica_edge_init(void);     /* nds_gpu_edge: the buffers of the edge marking (once, right after pica_init) */
+void pica_edge_init(unsigned mode); /* nds_gpu_edge: the buffers of the edge marking (once, right after pica_init); 2: drawn by the GPU */
 
 /* nds_gpu_compose (gfx.c): the 2D of both engines and the 3D picture are put together by the GPU, straight into the
  * 3DS framebuffers (no read-back of the 3D, no CPU composition, no CPU copy to the screens) */
