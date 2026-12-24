@@ -306,8 +306,9 @@ def arg(rng):
     return SCRATCH + rng.randrange(0, SCRATCH_SIZE // 2, 4)
 
 
-def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None):
-    """reasons: a dict counting why calls were skipped (the reason without its address)."""
+def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None, faulted=None):
+    """reasons: a dict counting why calls were skipped (the reason without its address); faulted: a set that gets
+    the index of each call skipped for a memory fault."""
     from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_BLOCK, UC_HOOK_INTR, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
     from unicorn import arm_const as A
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -448,6 +449,8 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None
                 if why == "over %d instructions" % limit:
                     why = "over the instruction limit"
                 reasons[why] = reasons.get(why, 0) + 1
+            if faulted is not None and state["skip"].startswith("fault"):
+                faulted.add(len(results))
             results.append(None)
             continue
         cpsr = uc.reg_read(A.UC_ARM_REG_CPSR)
@@ -607,13 +610,16 @@ def main():
         forbidden = {f for f, n in units[None].items() if n in bad}
         if unit is not None:
             forbidden |= {f for f, n in fn.items() if n in bad}
-        emu = emulate(regs, cases, ranges, a.limit, forbidden, reasons)
+        faulted = set()
+        emu = emulate(regs, cases, ranges, a.limit, forbidden, reasons, faulted)
         if REAL_PTRS and not replay:
-            # with a state: the calls of a function none of whose calls ran are made again with mostly real pointers
-            # as arguments (the faults come from integers and null used as pointers); retries count as calls
+            # with a state: a call that faulted, and the calls of a function none of whose calls ran, are made again
+            # with mostly real pointers as arguments (the faults come from integers and null used as pointers);
+            # retries count as calls
             ptr = lambda: rng.choice(REAL_PTRS) if rng.random() < 0.75 else arg(rng)
             ran = {c[0] for c, e in zip(cases, emu) if e is not None}
-            retry = [(c[0], ptr(), ptr(), ptr(), ptr(), c[5]) for c in cases if c[0] not in ran]
+            retry = [(c[0], ptr(), ptr(), ptr(), ptr(), c[5]) for i, c in enumerate(cases)
+                     if c[0] not in ran or i in faulted]
             if retry:
                 cases = cases + retry
                 emu = emu + emulate(regs, retry, ranges, a.limit, forbidden, reasons)

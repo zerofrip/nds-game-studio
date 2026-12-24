@@ -176,6 +176,9 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   always skipped. `--args a,b,c,d` with `--only` replays one call of a report. HeartGold: 0 differences on both
   states (about 15,700 functions); Pokemon Black 2 and Super Mario 64 DS: 0 (their remaining artifact is gone). With
   the HeartGold keys off it still finds the same 17 functions.
+- Translator test: with a save state, `lift_diff.py` makes each call that faulted again with mostly real pointers
+  (before, only the calls of a function none of whose calls ran): about 40% more calls compared (HeartGold field
+  67,465 instead of 48,966, Pokemon Black 2 86,726 instead of 61,143), still with no difference.
 - Super Mario 64 DS (ASMP): the save-state test found three translation errors, now fixed for this game (game keys
   `entry_first`, `msr_apsr`, `sub_modes`, `jump_shift`, `insn_exact`, as Pokemon Black 2, and the new `bx_local`).
   Two floating-point routines of its ITCM (the ones the SDK enters below their start) ran from the wrong
