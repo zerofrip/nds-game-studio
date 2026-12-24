@@ -591,6 +591,7 @@ static inline u16 darken(u16 c, u32 evy) {
 extern const u32 nds_capture_3d;
 extern const u32 nds_3d_bright; /* per game (games/patches.json): brightness changes on the 3D (lines) */
 extern const u32 nds_blend_paint; /* per game (games/patches.json): the two top layers painted, without a window (lines) */
+extern const u32 nds_semi_paint; /* per game: painted lines also with second targets but no first target (lines) */
 /* nds_capture_blend (Pokemon Black 2's title, motion blur): also source A blended with source B = the displayed bank itself,
  * (A x EVA + B x EVB) / 16, done on the PC-resolution image (engine_output); returns 3 when A is the 3D alone, 4 when A is
  * the engine's image (2D + 3D) */
@@ -669,7 +670,12 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
     int paint = e->paint && !((e->dispcnt >> 13) & 7) && !((bldcnt >> 8) & 0x3F) && (bm < 2 || !(bldcnt & 0x3F) || !bldy);
     /* nds_blend_paint (Pokemon Black 2's battle: alpha blending, no window): every layer shows everywhere, so the two
      * top layers of a pixel - those the search below finds - are painted from the back, a layer at a time */
-    int paint2 = !paint && nds_blend_paint && e->paint && !((e->dispcnt >> 13) & 7);
+    /* nds_semi_paint (Pokemon HeartGold's bottom screen during events: second targets, no first target, no window):
+     * only a semi-transparent object can blend, over the layer just below it, so the layers are painted as above and
+     * such an object pixel is blended with what is painted under it when that layer is a second target */
+    int psemi = !paint && nds_semi_paint && e->paint && !((e->dispcnt >> 13) & 7) && !(bldcnt & 0x3F) && !f3d;
+    u8 lay[psemi ? 256 : 1];
+    int paint2 = !paint && !psemi && nds_blend_paint && e->paint && !((e->dispcnt >> 13) & 7);
     u16 pc1[paint2 ? 256 : 1], pc2[paint2 ? 256 : 1];
     u8 pl1[paint2 ? 256 : 1], pl2[paint2 ? 256 : 1];
     for (int y = y0; y < y1; y++) {
@@ -692,6 +698,28 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
         }
         render_objs(e, y);
         u32 *out = e->tex ? L->rows[y & 7] : screen + y * 256;
+        if (psemi) {
+            for (int x = 0; x < 256; x++) { out[x] = backdrop; lay[x] = 5; }
+            for (int p = 3; p >= 0; p--) {
+                for (int n = 3; n >= 0; n--) {
+                    if (!on[n] || prio[n] != (u32)p) continue;
+                    const u16 *bg = L->bg[n];
+                    for (int x = 0; x < 256; x++)
+                        if (bg[x] != NOPIX) { out[x] = bg[x]; lay[x] = (u8)n; }
+                }
+                if ((L->oprio >> p) & 1)
+                    for (int x = 0; x < 256; x++)
+                        if (L->obj[x] != NOPIX && L->prio[x] == p) {
+                            u16 c = L->obj[x];
+                            out[x] = L->semi[x] && ((bldcnt >> (8 + lay[x])) & 1) ? blend15(c, (u16)out[x], eva, evb) : c;
+                            lay[x] = 4;
+                        }
+            }
+#ifdef __3DS__
+            if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d);
+#endif
+            continue;
+        }
         if (paint) {
             for (int x = 0; x < 256; x++) out[x] = backdrop;
             for (int p = 3; p >= 0; p--) {

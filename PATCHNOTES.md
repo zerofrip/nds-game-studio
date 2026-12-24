@@ -186,6 +186,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   fast. The same texture matrix fix as Pokemon Black 2 (`nds_texmtx_trans`, now set for IPKE too): the matrix's
   translation is added once, as on the DS. Checked on the console: the field (room, house, New Bark Town) shows as
   before.
+- Pokemon HeartGold (IPKE), 3DS: the bottom screen is drawn faster while the game greys out its menu (events,
+  dialogue). The game then sets second blend targets but no first target, so only its semi-transparent objects can
+  blend; that kept every pixel of the screen in the search for its two top layers (24 ms a frame instead of 12).
+  `nds_semi_paint` (IPKE only) paints the layers as usual and blends a semi-transparent object pixel with the layer
+  painted under it when that layer is a second target. Checked on the console against the search: 841,344 lines,
+  no differing pixel. New Bark Town's first event: about 290 frames shown in 5 seconds instead of about 192.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a
