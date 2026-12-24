@@ -324,12 +324,43 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None
             merged.append([lo, hi])
     for lo, hi in merged:
         uc.mem_map(lo, hi - lo)
-    uc.mem_map(RET, 0x1000)
+    from unicorn import UC_PROT_EXEC
+    uc.mem_map(RET, 0x1000, UC_PROT_EXEC)  # the end of the call only: a pointer into it faults, as in the lifted code
     starts = sorted(code_ranges)
     import bisect
     state = {}
+    # stack bytes written during the call: a read below the first sp of a byte not written since its frame was made
+    # gets what an earlier frame left there, which differs in the lifted code (it keeps registers in C locals, lr is
+    # MAGIC_LR): such calls are skipped. A frame is freed when sp rises (seen at the start of each block).
+    init = bytearray(STACK_SIZE)
+    # a call that wrote over code: Unicorn keeps the blocks it translated from it after the memory is written back,
+    # so the next call would run them; the translation cache is flushed before it
+    dirty = set()
+    # the functions a call wrote over: a call that then runs one is skipped (the lifted code runs the function as it
+    # was); and the stack words a push stored lr in: a load that is not a pop and reads one gets the return address,
+    # a real address under Unicorn and MAGIC_LR in the lifted code (a table on the stack read past its end, a struct
+    # read past its size): skipped too
+    written, lr_slots = set(), set()
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
+    dis = {False: Cs(CS_ARCH_ARM, CS_MODE_ARM), True: Cs(CS_ARCH_ARM, CS_MODE_THUMB)}
+    pops = {}
+
+    def is_pop(u, pc):
+        thumb = bool(u.reg_read(A.UC_ARM_REG_CPSR) & 0x20)
+        if (pc, thumb) not in pops:
+            ins = next(dis[thumb].disasm(bytes(u.mem_read(pc, 4)), pc), None)
+            pops[pc, thumb] = ins is not None and (ins.mnemonic.startswith(("ldm", "pop")) or "[sp]," in ins.op_str)
+        return pops[pc, thumb]
+    sp_now = [0, 0]  # current sp, first sp
 
     def on_block(u, addr, size, _):
+        sp = u.reg_read(A.UC_ARM_REG_SP)
+        if sp > sp_now[0] and STACK <= sp_now[0] < STACK + STACK_SIZE:
+            lo, hi = sp_now[0] - STACK, min(sp, sp_now[1]) - STACK
+            if lo < hi:
+                init[lo:hi] = bytes(hi - lo)
+                lr_slots.difference_update([w for w in lr_slots if lo <= w - STACK < hi])
+        sp_now[0] = sp
         if addr == RET:
             return
         if addr in forbidden:
@@ -339,6 +370,9 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None
         i = bisect.bisect_right(starts, addr) - 1
         if i < 0 or addr >= code_ranges[starts[i]]:
             state["skip"] = "leaves the module at %08x" % addr
+            u.emu_stop()
+        elif written and starts[i] in written:
+            state["skip"] = "runs code it wrote over at %08x" % addr
             u.emu_stop()
 
     def on_intr(u, intno, _):
@@ -350,11 +384,32 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None
         if addr & (size - 1) and "skip" not in state:
             state["skip"] = "unaligned access at %08x" % addr
             u.emu_stop()
+        if access == UC_MEM_WRITE:
+            i = bisect.bisect_right(starts, addr + size - 1) - 1
+            if i >= 0 and addr < code_ranges[starts[i]]:
+                dirty.add("code_written")
+                written.add(starts[i])
+        if STACK <= addr < sp_now[1]:
+            o = addr - STACK
+            if access == UC_MEM_WRITE:
+                init[o:o + size] = b"\x01" * size
+                if size == 4 and value & 0xFFFFFFFF == u.reg_read(A.UC_ARM_REG_LR):
+                    lr_slots.add(addr)
+                else:
+                    lr_slots.discard(addr & ~3)
+            elif "skip" in state:
+                pass
+            elif init.find(0, o, o + size) >= 0:
+                state["skip"] = "reads uninitialised stack at %08x" % addr
+                u.emu_stop()
+            elif addr & ~3 in lr_slots and not is_pop(u, u.reg_read(A.UC_ARM_REG_PC)):
+                state["skip"] = "reads a saved return address at %08x" % addr
+                u.emu_stop()
     def on_unmapped(u, access, addr, size, value, _):
         state["fault_at"] = addr
         return False
-    from unicorn import UC_HOOK_MEM_UNMAPPED
-    uc.hook_add(UC_HOOK_MEM_UNMAPPED, on_unmapped)
+    from unicorn import UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_PROT, UC_MEM_WRITE
+    uc.hook_add(UC_HOOK_MEM_UNMAPPED | UC_HOOK_MEM_PROT, on_unmapped)
     uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, on_mem)
     uc.hook_add(UC_HOOK_BLOCK, on_block)
     uc.hook_add(UC_HOOK_INTR, on_intr)
@@ -362,14 +417,22 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None
     for addr, r0, r1, r2, r3, sp in cases:
         for base, raw, _ in regs:
             uc.mem_write(base, bytes(raw))
+        if dirty:
+            uc.ctl_flush_tb()
+            dirty.clear()
+        # cpsr first: a mode change banks sp (Unicorn starts in another mode than system)
+        uc.reg_write(A.UC_ARM_REG_CPSR, 0x1F | (0x20 if addr & 1 else 0))
         for r in (A.UC_ARM_REG_R4, A.UC_ARM_REG_R5, A.UC_ARM_REG_R6, A.UC_ARM_REG_R7, A.UC_ARM_REG_R8,
                   A.UC_ARM_REG_R9, A.UC_ARM_REG_R10, A.UC_ARM_REG_R11, A.UC_ARM_REG_R12):
             uc.reg_write(r, 0)
         for r, v in ((A.UC_ARM_REG_R0, r0), (A.UC_ARM_REG_R1, r1), (A.UC_ARM_REG_R2, r2), (A.UC_ARM_REG_R3, r3),
                      (A.UC_ARM_REG_SP, sp), (A.UC_ARM_REG_LR, RET)):
             uc.reg_write(r, v)
-        uc.reg_write(A.UC_ARM_REG_CPSR, 0x1F | (0x20 if addr & 1 else 0))
         state.clear()
+        init[:] = bytes(STACK_SIZE)
+        written.clear()
+        lr_slots.clear()
+        sp_now[:] = [sp, sp]
         try:
             uc.emu_start(addr, RET, count=limit)
         except UcError as e:
@@ -443,7 +506,11 @@ def main():
     ap.add_argument("--limit", type=int, default=200000, help="instructions per call under Unicorn")
     ap.add_argument("--state", help="NooDS save state (.noo) of the game: run on its memory, with real pointers as "
                                     "arguments, instead of random memory")
+    ap.add_argument("--args", help="with --only: one call per function with these four arguments (hex, comma "
+                                   "separated), to replay a call of a report")
     a = ap.parse_args()
+    if a.args and (not a.only or len(a.args.split(",")) != 4):
+        ap.error("--args needs --only and four values")
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     import native_build as nb
@@ -530,14 +597,18 @@ def main():
             ranges = dict(main_ranges)
             ranges.update({f: f + max(s, 2) for f, (_, s, _) in info.items()})
         cases = []
+        replay = [int(x, 16) for x in a.args.split(",")] if a.args else None
         for f in targets:
+            if replay:
+                cases.append((f | int(info[f][2]), *replay, STACK + STACK_SIZE - 0x1000))
+                continue
             for _ in range(a.cases):
                 cases.append((f | int(info[f][2]), arg(rng), arg(rng), arg(rng), arg(rng), STACK + STACK_SIZE - 0x1000))
         forbidden = {f for f, n in units[None].items() if n in bad}
         if unit is not None:
             forbidden |= {f for f, n in fn.items() if n in bad}
         emu = emulate(regs, cases, ranges, a.limit, forbidden, reasons)
-        if REAL_PTRS:
+        if REAL_PTRS and not replay:
             # with a state: the calls of a function none of whose calls ran are made again with mostly real pointers
             # as arguments (the faults come from integers and null used as pointers); retries count as calls
             ptr = lambda: rng.choice(REAL_PTRS) if rng.random() < 0.75 else arg(rng)

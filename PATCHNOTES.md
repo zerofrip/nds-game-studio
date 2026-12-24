@@ -167,6 +167,15 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - Translator test: `lift_diff.py` shows the first differing word of a memory difference, and a return address the
   game stores in memory (`lr_stored`: a real address under Unicorn, a marker in the lifted code) is listed but not
   counted as an error.
+- Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
+  states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
+  translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a
+  saved return address with a load that is not a pop, or run code they wrote over. After a call writes over code,
+  Unicorn's translated blocks are flushed, so they no longer leak into later calls (this was 77 of the 81). The return
+  page faults when read, as in the lifted code. sp is set after cpsr, so the first call of each batch is no longer
+  always skipped. `--args a,b,c,d` with `--only` replays one call of a report. HeartGold: 0 differences on both
+  states (about 15,700 functions); Pokemon Black 2 and Super Mario 64 DS: 0 (their remaining artifact is gone). With
+  the HeartGold keys off it still finds the same 17 functions.
 - Super Mario 64 DS (ASMP): the save-state test found three translation errors, now fixed for this game (game keys
   `entry_first`, `msr_apsr`, `sub_modes`, `jump_shift`, `insn_exact`, as Pokemon Black 2, and the new `bx_local`).
   Two floating-point routines of its ITCM (the ones the SDK enters below their start) ran from the wrong
