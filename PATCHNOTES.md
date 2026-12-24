@@ -104,7 +104,7 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   84 million pixels.
 - Pokemon Black 2 (IREO), 3DS: both screens' 2D lines are drawn at the same time. With the GPU composition, the
   render thread (core 2) drew engine A and then engine B while the helper thread (core 1) waited.
-  `nds_engine_split` (IREO only) gives engine B to the helper thread when both engines draw lines (display mode 1);
+  `nds_engine_split` (IREO; IPKE since) gives engine B to the helper thread when both engines draw lines (display mode 1);
   any other frame is drawn as before. Checked on the console: about 193 frames shown in 5 seconds in battle
   (150 before) and about 228 on the field (207 before), both screens drawn as before.
 - Pokemon Black 2 (IREO), 3DS: with `nds_engine_split`, both screens' 2D lines are now drawn before the 3D. The 3D
@@ -179,6 +179,9 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   now set for IPKE too). New Bark Town while walking: 148-150 frames shown in 5 seconds instead of 110-117 (3D about
   7 ms a frame); in the house 210 (3D 5.4 ms a frame instead of 9-10). Screens checked on the console
   (room, house, town): unchanged.
+- Pokemon HeartGold (IPKE), 3DS: both screens' 2D lines are drawn at the same time (`nds_engine_split`, as for
+  Pokemon Black 2, now set for IPKE too). New Bark Town: 188-191 frames shown in 5 seconds while walking (148-150
+  before) and about 290 standing (about 210 before). Screens checked on the console (room, house, town): unchanged.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a
