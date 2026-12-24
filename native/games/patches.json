@@ -5355,6 +5355,7 @@
   "jump_shift": true,
   "insn_exact": true,
   "bx_local": true,
+  "switch_more_bounds": true,
   "values": {
    "nds_gpu_compose": "1",
    "nds_nvram": "1",

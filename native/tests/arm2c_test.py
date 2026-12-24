@@ -63,6 +63,8 @@ CASES = [
     ("t_litrot", 0x5a0, False, "01009fe51eff2fe144332211"),
     ("t_stmwb", 0x5c0, False, "0600a0e81eff2fe1"),
     ("t_bxlocal", 0x5e0, False, "0500a0e30c109fe511ff2fe10900a0e3010080e21eff2fe1f0050002"),
+    ("t_swlit", 0x680, True, "0f4988421adc0f49411817d449187944c988090409148f440a000e00120016001a001e000a2070470b2070470c2070470d2070470e2070470f207047002070470200000003000000"),
+    ("t_swcb", 0x600, True, "6422904218dc111c4439884214dc473a811a11d449187944c988090409148f4406000a000e0012000a207047142070471e2070472820704700207047"),
 ]
 # --- fin des CASES ---
 
@@ -152,6 +154,8 @@ def lift():
     lifter.jump_shift = True  # games key "jump_shift": t_duff8's entries are 8 bytes (lsl #3)
     lifter.insn_exact = True  # games key "insn_exact": t_rotimm's rotated immediate, t_rrx, t_ldrt, t_qflag, t_litrot, t_stmwb
     lifter.bx_local = True  # games key "bx_local": t_bxlocal's ldr r1, =<inside>; bx r1 is a goto
+    lifter.mwcc_thumb_switch = True  # games keys "mwcc_thumb_switch" and "switch_more_bounds": t_swcb's, t_swlit's switches
+    lifter.switch_more_bounds = True
     lifter.insn_hooks = {BASE + 0x0e8: 0}  # t_smax, avant bx lr : accroche a une instruction (NDS_INSN)
     for _ in range(4):  # comme native_build.py : drapeaux et sous-routines se decouvrent au fil des passes
         before = len(lifter.flag_funcs) + len(lifter.gosub_funcs)

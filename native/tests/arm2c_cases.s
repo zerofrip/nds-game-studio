@@ -337,3 +337,74 @@ t_bxlocal_rest:
     bx lr
     .ltorg
     .size t_bxlocal, .-t_bxlocal
+
+    .thumb
+    .org 0x600
+    .globl t_swcb
+    .thumb_func
+t_swcb:                     @ mwcc Thumb switch, upper bound a copy of the lower one: 29..32 -> 10, 20, 30, 40, else 0
+    movs r2, #100
+    cmp r0, r2
+    bgt 9f
+    adds r1, r2, #0
+    subs r1, #0x44          @ upper bound 100 - 0x44 = 32
+    cmp r0, r1
+    bgt 9f
+    subs r2, #0x47          @ lower bound 100 - 0x47 = 29
+    subs r1, r0, r2
+    bmi 9f
+    adds r1, r1, r1
+    add r1, pc
+    ldrh r1, [r1, #6]
+    lsls r1, r1, #16
+    asrs r1, r1, #16
+    add pc, r1
+1:
+    .hword 2f - 1b - 2, 3f - 1b - 2, 4f - 1b - 2, 5f - 1b - 2
+2:  movs r0, #10
+    bx lr
+3:  movs r0, #20
+    bx lr
+4:  movs r0, #30
+    bx lr
+5:  movs r0, #40
+    bx lr
+9:  movs r0, #0
+    bx lr
+    .size t_swcb, .-t_swcb
+
+    .org 0x680
+    .globl t_swlit
+    .thumb_func
+t_swlit:                    @ mwcc Thumb switch, bounds from the literal pool: -3..2 -> 10..15, else 0
+    ldr r1, =2
+    cmp r0, r1
+    bgt 9f
+    ldr r1, =3
+    adds r1, r0, r1
+    bmi 9f
+    adds r1, r1, r1
+    add r1, pc
+    ldrh r1, [r1, #6]
+    lsls r1, r1, #16
+    asrs r1, r1, #16
+    add pc, r1
+1:
+    .hword 2f - 1b - 2, 3f - 1b - 2, 4f - 1b - 2, 5f - 1b - 2, 6f - 1b - 2, 7f - 1b - 2
+2:  movs r0, #10
+    bx lr
+3:  movs r0, #11
+    bx lr
+4:  movs r0, #12
+    bx lr
+5:  movs r0, #13
+    bx lr
+6:  movs r0, #14
+    bx lr
+7:  movs r0, #15
+    bx lr
+9:  movs r0, #0
+    bx lr
+    .ltorg
+    .size t_swlit, .-t_swlit
+    .arm

@@ -240,6 +240,20 @@ static void test_flags_lifted(void) {
     CHECK_EQ((u32)C2(t_stmwb, 0x02100102u, 0x55u), 0x0210010au); /* insn_exact: stm writeback keeps the low bits (was ...08) */
     CHECK_EQ(RD32(0x02100100u), 0x55u);                  /* ... the stores themselves are aligned */
     CHECK_EQ((u32)C1(t_bxlocal, 0), 6);                  /* bx_local: the jump to its own second half (was a call to no function) */
+    {   /* t_swcb reads its table from memory, as the game does from its code in RAM: the table at 0x02000620 */
+        static const u16 tab[4] = {6, 10, 14, 18};
+        for (int i = 0; i < 4; i++) *(u16 *)DS(0x02000620u + 2 * i) = tab[i];
+        static const u16 tab2[6] = {10, 14, 18, 22, 26, 30};  /* t_swlit's, at 0x02000698 */
+        for (int i = 0; i < 6; i++) *(u16 *)DS(0x02000698u + 2 * i) = tab2[i];
+    }
+    CHECK_EQ((u32)C1(t_swcb, 29), 10);                   /* switch_more_bounds: the switch's first case (was untranslated) */
+    CHECK_EQ((u32)C1(t_swcb, 32), 40);                   /* ... its last case */
+    CHECK_EQ((u32)C1(t_swcb, 28), 0);                    /* ... below the lower bound */
+    CHECK_EQ((u32)C1(t_swcb, 33), 0);                    /* ... above the upper bound */
+    CHECK_EQ((u32)C1(t_swlit, (u32)-3), 10);             /* switch_more_bounds, bounds from the literal pool: first case */
+    CHECK_EQ((u32)C1(t_swlit, 2), 15);                   /* ... last case */
+    CHECK_EQ((u32)C1(t_swlit, (u32)-4), 0);              /* ... below */
+    CHECK_EQ((u32)C1(t_swlit, 3), 0);                    /* ... above */
     CHECK_EQ((u32)C2(t_blxsub, 5, 7), 19);               /* sub_modes: the routine blx reaches is ARM code (was lifted as Thumb) */
     CHECK_EQ((u32)C2(t_bsub, 7, 3), 4);                  /* entry_first: runs from its entry, not from t_badd's body below it (was 10) */
 }

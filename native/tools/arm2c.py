@@ -218,6 +218,12 @@ class Lifter:
         # to their own second half) is a goto; it was a call through nds_call_target to an address without a function
         # (fatal at run time)
         self.bx_local = False
+        # game key "switch_more_bounds": two more ways mwcc bounds a Thumb switch (with "mwcc_thumb_switch"), left
+        # untranslated before (Pokemon HeartGold stopped at the start of the field): the upper bound a copy of the lower
+        # bound register minus a constant (adds rH, rB, #0 ; subs rH, #m ; cmp rK, rH ; bgt ... subs rB, #k ;
+        # subs rI, rK, rB ; bmi: k - m + 1 cases), and both bounds from the literal pool (ldr rH, =H ; cmp rK, rH ;
+        # bgt ; ldr rI, =L ; adds rI, rK, rI ; bmi: H + L + 1 cases)
+        self.switch_more_bounds = False
         self.eh_end_catch = None  # adresse de __end_catch : le jeu lance de vraies exceptions C++ (NDS_EH du PRELUDE)
         self.hook_all = False  # chaque fonction traduite passe par HOOK_ENTRY : un mod peut la remplacer
         self.hooked = {}  # (adresse, nom) -> (nom, k) : nds_hook_slot[k] de la fonction (deux overlays peuvent avoir la meme adresse)
@@ -794,6 +800,27 @@ class Lifter:
             self.extra_starts.append(target)
         return "switch (%s & ~1u) { %s default: nds_unhandled(__func__, %s); }" % (name, " ".join(cases), name)
 
+    def switch_literal_bounds(self, dbl, idx):
+        """Key "switch_more_bounds": ldr rH, =H ; cmp rK, rH ; bgt ; ldr rI, =L ; adds rI, rK, rI ; bmi ; adds rI, rI, rI
+        (dbl) -> keys -L .. H, H + L + 1 cases; None if the code before dbl is not that."""
+        def lit(i):  # the literal an ldr rX, [pc, #n] loads
+            if i is None or i.mnemonic != "ldr" or i.operands[1].type != ARM_OP_MEM or i.operands[1].mem.base != ARM_REG_PC:
+                return None
+            return int.from_bytes(self.memory(((i.address + 4) & ~3) + i.operands[1].mem.disp, 4), "little", signed=True)
+        bmi, add, ldl, bgt, cmp, ldh = (self.decode(dbl.address - k, True) for k in (2, 4, 6, 8, 10, 12))
+        if None in (bmi, add, bgt, cmp) or bmi.mnemonic != "bmi" or bgt.mnemonic not in ("bgt", "bhi"):
+            return None
+        if not (add.mnemonic.startswith("add") and len(add.operands) == 3 and add.operands[0].reg == idx
+                and add.operands[2].type == ARM_OP_REG and add.operands[2].reg == idx and add.operands[1].type == ARM_OP_REG):
+            return None
+        key = add.operands[1].reg
+        if not (cmp.mnemonic == "cmp" and cmp.operands[0].reg == key and cmp.operands[1].type == ARM_OP_REG):
+            return None
+        lo, hi = lit(ldl), lit(ldh)
+        if lo is None or hi is None or ldl.operands[0].reg != idx or ldh.operands[0].reg != cmp.operands[1].reg:
+            return None
+        return hi + lo + 1 if hi + lo >= 0 else None
+
     def mwcc_switch(self, ins, ops, labels):
         """Aiguillage Thumb de mwcc (cle "mwcc_thumb_switch" du jeu) :
         adds rX, rI, rI ; add rX, pc ; ldrh rX, [rX, #k] ; lsls rX, rX, #16 ; asrs rX, rX, #16 ; add pc, rX.
@@ -870,6 +897,20 @@ class Lifter:
                     if (c is not None and nxt is not None and c.mnemonic == "cmp" and c.operands[1].type == ARM_OP_REG
                             and c.operands[1].reg == hreg and nxt.mnemonic in ("bgt", "bhi")):
                         count = lowk.operands[-1].imm + 1
+                    elif (self.switch_more_bounds and c is not None and nxt is not None and c.mnemonic == "cmp"
+                            and c.operands[1].type == ARM_OP_REG and nxt.mnemonic in ("bgt", "bhi")
+                            and c.operands[0].reg == sub.operands[1].reg):
+                        hr = c.operands[1].reg  # a copy of the lower bound register, not that register itself
+                        dec = self.decode(c.address - 2, True) if hr != hreg else None
+                        cpy = self.decode(c.address - 4, True)
+                        if (dec is not None and cpy is not None and dec.mnemonic.startswith("sub") and len(dec.operands) == 2
+                                and dec.operands[0].reg == hr and dec.operands[1].type == ARM_OP_IMM
+                                and cpy.mnemonic.startswith("add") and len(cpy.operands) == 3 and cpy.operands[0].reg == hr
+                                and cpy.operands[1].reg == hreg and cpy.operands[2].type == ARM_OP_IMM and cpy.operands[2].imm == 0
+                                and lowk.operands[-1].imm >= dec.operands[1].imm):
+                            count = lowk.operands[-1].imm - dec.operands[1].imm + 1
+            if count is None and self.switch_more_bounds:
+                count = self.switch_literal_bounds(dbl, idx)
         if not count or count > 512:
             return None
         base = ad.address + 4 + ld.operands[1].mem.disp

@@ -167,6 +167,14 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - Translator test: `lift_diff.py` shows the first differing word of a memory difference, and a return address the
   game stores in memory (`lr_stored`: a real address under Unicorn, a marker in the lifted code) is listed but not
   counted as an error.
+- Pokemon HeartGold (IPKE): a new game now reaches the field (the player's room, the house, New Bark Town) on the
+  3DS; it stopped right after the name was chosen ("instruction non traduite"). The recipe lacked nine functions at
+  the end of overlay 2, which the project's dsd stored as data (the build from the project already added them with
+  `ov_missing_calls`, the recipe did not have them); a call into one became a routine of the calling overlay at an
+  address outside it. They are now in the recipe. New game key `switch_more_bounds` (HeartGold only): two more ways
+  mwcc bounds a Thumb switch (the upper bound a copy of the lower one minus a constant, or both bounds from the
+  literal pool) are translated; two such switches were left untranslated (one in overlay 2, one in overlay 70).
+  Translator tests: `t_swcb`, `t_swlit`.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a

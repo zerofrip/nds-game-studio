@@ -663,6 +663,7 @@ def main():
     lifter.jump_shift = bool(patches.get("jump_shift"))
     lifter.insn_exact = bool(patches.get("insn_exact"))
     lifter.bx_local = bool(patches.get("bx_local"))
+    lifter.switch_more_bounds = bool(patches.get("switch_more_bounds"))
     plan = overlay_plan(game) if multi else None
     protos = set()
     if multi:
