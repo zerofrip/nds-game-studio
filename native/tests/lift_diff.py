@@ -199,11 +199,46 @@ def regions_of(game, rng, state=None):
     return regs
 
 
+# VRAM banks in a NooDS state: offset from the palette, size
+VRAM_BANKS = [(0x800, 0x20000), (0x20800, 0x20000), (0x40800, 0x20000), (0x60800, 0x20000), (0x80800, 0x10000),
+              (0x90800, 0x4000), (0x94800, 0x4000), (0x98800, 0x8000), (0xA0800, 0x4000)]
+
+
+def vram_address(bank, cnt):
+    """Where VRAMCNT_<bank> maps the bank for the ARM9 (GBATEK "DS Memory Control - VRAM"), or None (disabled, or
+    texture/palette memory that the CPU does not see)."""
+    if not cnt & 0x80:
+        return None
+    mst, ofs = cnt & 7, (cnt >> 3) & 3
+    lcdc = [0x06800000, 0x06820000, 0x06840000, 0x06860000, 0x06880000, 0x06890000, 0x06894000, 0x06898000, 0x068A0000]
+    if mst == 0:
+        return lcdc[bank]
+    if bank <= 3:  # A-D
+        if mst == 1:
+            return 0x06000000 + ofs * 0x20000
+        if mst == 2 and bank <= 1:
+            return 0x06400000 + (ofs & 1) * 0x20000
+        if mst == 4 and bank == 2:
+            return 0x06200000
+        if mst == 4 and bank == 3:
+            return 0x06600000
+        return None
+    if bank == 4:  # E
+        return {1: 0x06000000, 2: 0x06400000}.get(mst)
+    if bank in (5, 6):  # F, G
+        at = (ofs & 1) * 0x4000 + (ofs >> 1) * 0x10000
+        return {1: 0x06000000 + at, 2: 0x06400000 + at}.get(mst)
+    if bank == 7:  # H
+        return 0x06200000 if mst == 1 else None
+    return {1: 0x06208000, 2: 0x06600000}.get(mst)  # I
+
+
 def state_regions(game, path):
     """Memory of a NooDS save state (.noo) of this game: main RAM, ITCM, DTCM and shared WRAM, as the game had them.
     The state is a list of component states; its main RAM is found by the start of the main module, and the ARM9
     memories follow it (Memory::saveState: ram 4 MB, wram 32 KB, instrTcm 32 KB, dataTcm 16 KB, wram7, wifiRam,
-    palette 2 KB, vramA-I, oam 2 KB). VRAM is left out (its banks are mapped by VRAMCNT)."""
+    palette 2 KB, vramA-I, oam 2 KB, gbaBiosAddr, dmaFill, vramCnt, wramCnt). VRAM banks and shared WRAM are mapped as
+    VRAMCNT and WRAMCNT give them to the ARM9."""
     data = Path(path).read_bytes()
     base, raw = min((v for v in game.image.values() if 0x02000000 <= v[0] < 0x02400000), key=lambda v: v[0])
     at = data.find(bytes(raw[:256]))
@@ -216,10 +251,19 @@ def state_regions(game, path):
     dtcm = bytearray(data[at + 0x410000:at + 0x414000])
     pal = at + 0x426000  # after wram7 (64 KB) and wifiRam (8 KB); then vramA-I (0xA4000 bytes), then oam
     palette, oam = bytearray(data[pal:pal + 0x800]), bytearray(data[pal + 0xA4800:pal + 0xA5000])
+    vramcnt, wramcnt = data[pal + 0xA5014:pal + 0xA501D], data[pal + 0xA501D] & 3  # after gbaBiosAddr, dmaFill[4]
+    # shared WRAM as WRAMCNT gives it to the ARM9: all, the second half, the first half, or none
+    wram = [wram, wram[0x4000:], wram[:0x4000], None][wramcnt]
     itcm_at = next((b for b, _ in game.image.values() if 0x01000000 <= b < 0x02000000), 0x01FF8000) & ~0x7FFF
     dtcm_at = next((b for b, _ in game.image.values() if 0x02400000 < b < 0x03000000 and b & 0x3FFF == 0), 0x027E0000)
     regs = [[itcm_at, itcm, True], [0x02000000, ram, True], [0x027FF000, bytearray(ram[0x3FF000:]), True],
-            [dtcm_at, dtcm, True], [0x03000000, wram, True], [0x05000000, palette, True], [0x07000000, oam, True]]
+            [dtcm_at, dtcm, True], [0x05000000, palette, True], [0x07000000, oam, True]]
+    if wram is not None:
+        regs.append([0x03000000, bytearray(wram), True])
+    for bank, (off, size) in enumerate(VRAM_BANKS):  # the banks the ARM9 sees; one bank per address range
+        at = vram_address(bank, vramcnt[bank])
+        if at is not None and not any(b < at + size and at < b + len(r) for b, r, _ in regs):
+            regs.append([at, bytearray(data[pal + off:pal + off + size]), True])
     taken = [(b, b + len(r)) for b, r, _ in regs]
     for b, r in sorted(game.image.values()):  # what else the module loads (VRAM...), where the state has nothing
         if not any(lo < b + len(r) and b < hi for lo, hi in taken):

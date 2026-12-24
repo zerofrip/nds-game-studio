@@ -162,7 +162,8 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   had when the state was saved, with real pointers of that memory as arguments, and retries with real pointers a
   function whose calls all faulted. Pokemon Black 2 main module: 5,199 functions run instead of 3,348 on random
   memory (18,237 calls compared instead of 11,529); with the overlays about 19,600 functions instead of 10,982, with no
-  new difference. The report now lists why calls were skipped.
+  new difference. The report now lists why calls were skipped. The VRAM banks and the shared WRAM are mapped where
+  the game's VRAMCNT and WRAMCNT put them for the ARM9.
 - Translator test: `lift_diff.py` shows the first differing word of a memory difference, and a return address the
   game stores in memory (`lr_stored`: a real address under Unicorn, a marker in the lifted code) is listed but not
   counted as an error.
