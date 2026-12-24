@@ -200,6 +200,9 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   keeps 1) the CPU still finds the edge pixels, but writes them into a texture in normal memory that the GPU draws over
   the 3D picture; the colour buffer is no longer copied out and back. Checked on the console against the old way:
   4,200 frames, no differing pixel. New Bark Town: about 255 frames shown in 5 seconds instead of about 235.
+  Then the depth buffer is untiled by the GPU before the test, which reads it in order and skips a pixel whose four
+  neighbours share its polygon ID: checked on the console against the tiled test (4,440 frames, no differing mark);
+  New Bark Town about 265 frames in 5 seconds.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a

@@ -341,16 +341,16 @@ static inline u32 edge_row(int y) { return (u32)(y >> 3) * (W >> 3) * 64 + morto
  * polygon ID and is farther takes the edge colour of its own ID / 8, its alpha stays. The depth/stencil buffer and
  * then the colour buffer are copied as they are (tiled) into readback, the changed colours copied back. The test is the
  * same whichever way the rows run, so only the tiling is undone. Waits for the drawing (outside a citro3d frame). */
-static void edge_pass_gpu(const u32 *dep);
+static void edge_pass_gpu(void);
 static void edge_pass(void) {
     edge_pending = 0;
+    if (edge_ov) {
+        edge_pass_gpu();
+        return;
+    }
     edge_copy((u32 *)target->frameBuf.depthBuf, readback);
     svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4);
     const u32 *dep = readback;
-    if (edge_ov) {
-        edge_pass_gpu(dep);
-        return;
-    }
     memset(edge_mark, 0, W * H / 2);
     int changed = 0;
     for (int y = 1; y < H - 1; y++) {
@@ -380,20 +380,30 @@ static void edge_pass(void) {
 }
 
 /* nds_gpu_edge 2: the same test, the marks into edge_ov, then one quad over the target: rgb from edge_ov where its
- * alpha is not 0, the target's alpha stays */
-static void edge_pass_gpu(const u32 *dep) {
+ * alpha is not 0, the target's alpha stays. The depth/stencil buffer is untiled by the GPU (the transfer of
+ * pica_finish: row 0 is the top, as row 0 of the tiles), so the test reads the rows in order and passes over a pixel
+ * whose four neighbours have its polygon ID at once. */
+static void edge_pass_gpu(void) {
+    C3D_SyncDisplayTransfer((u32 *)target->frameBuf.depthBuf, GX_BUFFER_DIM(W, H), readback, GX_BUFFER_DIM(W, H),
+                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    queue_wait();
+    svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4);
     if (edge_nlist > EDGE_LIST) memset(edge_ov, 0, W * H * 4);
     else
         for (int i = 0; i < edge_nlist; i++) edge_ov[edge_list[i]] = 0;
     int n = 0;
     for (int y = 1; y < H - 1; y++) {
-        u32 r = edge_row(y), up = edge_row(y - 1), down = edge_row(y + 1);
+        const u32 *row = readback + y * W, *above = row - W, *below = row + W;
+        u32 r = edge_row(y);
         for (int x = 1; x < W - 1; x++) {
-            u32 at = r + edge_col[x];
-            u32 d = dep[at], id = d >> 24, z = d & 0xFFFFFF;
-            u32 n0 = dep[r + edge_col[x - 1]], n1 = dep[r + edge_col[x + 1]], n2 = dep[up + edge_col[x]], n3 = dep[down + edge_col[x]];
+            u32 d = row[x], n0 = row[x - 1], n1 = row[x + 1], n2 = above[x], n3 = below[x];
+            if (!(((n0 ^ d) | (n1 ^ d) | (n2 ^ d) | (n3 ^ d)) >> 24)) continue;
+            u32 id = d >> 24, z = d & 0xFFFFFF;
             if (((n0 >> 24) != id && z < (n0 & 0xFFFFFF)) || ((n1 >> 24) != id && z < (n1 & 0xFFFFFF)) ||
                 ((n2 >> 24) != id && z < (n2 & 0xFFFFFF)) || ((n3 >> 24) != id && z < (n3 & 0xFFFFFF))) {
+                u32 at = r + edge_col[x];
                 edge_ov[at] = edge_word[(id & 63) >> 3] | 0xFF;
                 if (n < EDGE_LIST) edge_list[n] = at;
                 n++;
