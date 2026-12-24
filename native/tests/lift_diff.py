@@ -306,9 +306,11 @@ def arg(rng):
     return SCRATCH + rng.randrange(0, SCRATCH_SIZE // 2, 4)
 
 
-def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None, faulted=None):
+def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None, faulted=None, entry_only=frozenset()):
     """reasons: a dict counting why calls were skipped (the reason without its address); faulted: a set that gets
-    the index of each call skipped for a memory fault."""
+    the index of each call skipped for a memory fault; entry_only: functions (of other loaded overlays) entered only
+    at their start or at a return address: a jump into one (a stale pointer of another overlay) has no function in the
+    lifted code."""
     from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_BLOCK, UC_HOOK_INTR, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
     from unicorn import arm_const as A
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -353,6 +355,7 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None
             pops[pc, thumb] = ins is not None and (ins.mnemonic.startswith(("ldm", "pop")) or "[sp]," in ins.op_str)
         return pops[pc, thumb]
     sp_now = [0, 0]  # current sp, first sp
+    cur, rets = [None], set()  # function of the last block, return addresses seen in lr
 
     def on_block(u, addr, size, _):
         sp = u.reg_read(A.UC_ARM_REG_SP)
@@ -375,6 +378,13 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None
         elif written and starts[i] in written:
             state["skip"] = "runs code it wrote over at %08x" % addr
             u.emu_stop()
+        elif entry_only:
+            f = starts[i]
+            rets.add(u.reg_read(A.UC_ARM_REG_LR) & ~1)
+            if f in entry_only and addr != f and cur[0] != f and addr not in rets:
+                state["skip"] = "jumps into a loaded overlay at %08x" % addr
+                u.emu_stop()
+            cur[0] = f
 
     def on_intr(u, intno, _):
         state["skip"] = "system call"
@@ -433,6 +443,8 @@ def emulate(regs, cases, code_ranges, limit, forbidden=frozenset(), reasons=None
         init[:] = bytes(STACK_SIZE)
         written.clear()
         lr_slots.clear()
+        cur[0] = None
+        rets.clear()
         sp_now[:] = [sp, sp]
         try:
             uc.emu_start(addr, RET, count=limit)
@@ -585,19 +597,41 @@ def main():
     base_regs = regions_of(game, rng, a.state)
     flag_names = set(lf.flag_funcs)
     main_ranges = {f: f + max(s, 2) for f, (_, s, _) in funcs.items()}
+    # with a state: the overlays the game had loaded (each function's code is in the state's RAM as in the overlay);
+    # a call into one of them runs it instead of being skipped (the lifted code picks the overlay by its code too)
+    resident = []
+    if a.state:
+        ram = next(r for b, r, _ in base_regs if b == 0x02000000)
+        for num in sorted(n for n in units if n is not None):
+            base, raw = game.overlay_images[num]
+            ovf = game.ov_functions[num]
+            if ovf and all(0x02000000 <= f and f + s <= 0x02400000
+                           and ram[f - 0x02000000:f + s - 0x02000000] == raw[f - base:f - base + s]
+                           for f, (_, s, _) in ovf.items()):
+                resident.append(num)
+        print("overlays loaded in the state: %s" % (", ".join("%03d" % n for n in resident) or "none"), flush=True)
     by_func, kinds, total, skipped, reasons = {}, {}, 0, 0, {}
     for unit in order:
         fn = units[unit]
         targets = sorted(f for f in fn if (f in only if only else fn[f] not in bad))
         if not targets:
             continue
+        ranges = dict(main_ranges)
         if unit is None:
-            regs, ranges, info = base_regs, main_ranges, funcs
+            regs, info = base_regs, funcs
+            lo = hi = 0
         else:
             base, raw = game.overlay_images[unit]
             regs = with_overlay(base_regs, base, raw)
             info = game.ov_functions[unit]
-            ranges = dict(main_ranges)
+            lo, hi = base, base + len(raw)
+        others = []
+        for num in resident:  # the loaded overlays that the tested one does not cover
+            b, r = game.overlay_images[num]
+            if num != unit and (b + len(r) <= lo or hi <= b):
+                others.append(num)
+                ranges.update({f: f + max(s, 2) for f, (_, s, _) in game.ov_functions[num].items()})
+        if unit is not None:
             ranges.update({f: f + max(s, 2) for f, (_, s, _) in info.items()})
         cases = []
         replay = [int(x, 16) for x in a.args.split(",")] if a.args else None
@@ -610,8 +644,11 @@ def main():
         forbidden = {f for f, n in units[None].items() if n in bad}
         if unit is not None:
             forbidden |= {f for f, n in fn.items() if n in bad}
+        for num in others:
+            forbidden |= {f for f, n in units[num].items() if n in bad}
         faulted = set()
-        emu = emulate(regs, cases, ranges, a.limit, forbidden, reasons, faulted)
+        entry_only = {f for num in others for f in game.ov_functions[num]}
+        emu = emulate(regs, cases, ranges, a.limit, forbidden, reasons, faulted, entry_only)
         if REAL_PTRS and not replay:
             # with a state: a call that faulted, and the calls of a function none of whose calls ran, are made again
             # with mostly real pointers as arguments (the faults come from integers and null used as pointers);
@@ -622,7 +659,7 @@ def main():
                      if c[0] not in ran or i in faulted]
             if retry:
                 cases = cases + retry
-                emu = emu + emulate(regs, retry, ranges, a.limit, forbidden, reasons)
+                emu = emu + emulate(regs, retry, ranges, a.limit, forbidden, reasons, None, entry_only)
         keep = [i for i, e in enumerate(emu) if e is not None]
         total += len(keep)
         skipped += len(cases) - len(keep)

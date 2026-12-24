@@ -179,6 +179,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - Translator test: with a save state, `lift_diff.py` makes each call that faulted again with mostly real pointers
   (before, only the calls of a function none of whose calls ran): about 40% more calls compared (HeartGold field
   67,465 instead of 48,966, Pokemon Black 2 86,726 instead of 61,143), still with no difference.
+- Translator test: with a save state, `lift_diff.py` also runs the overlays the game had loaded (their code is in the
+  state's memory) when a tested function calls into them, instead of skipping the call; such an overlay is entered
+  only at a function start or a return address (a stale pointer into the middle of one has no function in the lifted
+  code). Pokemon Black 2: calls that left the tested code 36,315 -> 6,523, 20,152 functions run; HeartGold battle
+  7,617 -> 3,697; no difference.
 - Super Mario 64 DS (ASMP): the save-state test found three translation errors, now fixed for this game (game keys
   `entry_first`, `msr_apsr`, `sub_modes`, `jump_shift`, `insn_exact`, as Pokemon Black 2, and the new `bx_local`).
   Two floating-point routines of its ITCM (the ones the SDK enters below their start) ran from the wrong
