@@ -5360,6 +5360,7 @@
    "nds_gpu_compose": "1",
    "nds_tex_partial": "1",
    "nds_engine_split": "1",
+   "nds_texmtx_trans": "1",
    "nds_nvram": "1",
    "nds_gxfifo_irq": "1",
    "nds_tp_validity": "1",

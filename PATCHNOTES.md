@@ -113,7 +113,7 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - Pokemon Black 2 (IREO): the clouds reflected on the water no longer race. With the texture matrix applied to the
   texture coordinates (TEXCOORD, mode 1), the runtime added the matrix's translation 16 times; the DS adds it once
   ((S T 1/16 1/16) with S, T in 1/16 texel, as NooDS and melonDS do), so a scrolling texture moved 16 times too fast.
-  `nds_texmtx_trans` (IREO only) adds it once; the other games are unchanged.
+  `nds_texmtx_trans` (IREO; IPKE since) adds it once; the other games are unchanged.
 - Pokemon Black 2 (IREO): the black Kyurem on the title screen is in the middle of the screen again, as on the console
   (it was turned and stood on the right). Two translation errors in the game's float routines, which the title camera
   uses: `_fsub` started in the code of `__fadd_start` placed above it, so every float subtraction gave a wrong value
@@ -182,6 +182,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - Pokemon HeartGold (IPKE), 3DS: both screens' 2D lines are drawn at the same time (`nds_engine_split`, as for
   Pokemon Black 2, now set for IPKE too). New Bark Town: 188-191 frames shown in 5 seconds while walking (148-150
   before) and about 290 standing (about 210 before). Screens checked on the console (room, house, town): unchanged.
+- Pokemon HeartGold (IPKE): the scrolling textures of the field (water waves and others) no longer move 16 times too
+  fast. The same texture matrix fix as Pokemon Black 2 (`nds_texmtx_trans`, now set for IPKE too): the matrix's
+  translation is added once, as on the DS. Checked on the console: the field (room, house, New Bark Town) shows as
+  before.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a
