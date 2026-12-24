@@ -174,7 +174,7 @@ def main():
     lf.hook_all = False
     lf.sizes = {t[0]: STRIDE_T if t[1] else STRIDE_A for t in tests}
     lf.arm_stack = True
-    for key in ("entry_first", "msr_apsr", "sub_modes", "jump_shift", "insn_exact"):
+    for key in ("entry_first", "msr_apsr", "sub_modes", "jump_shift", "insn_exact", "bx_local"):
         setattr(lf, key, key not in a.off)
     bodies = {}
     for addr, thumb, _ in tests:

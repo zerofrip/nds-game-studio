@@ -239,6 +239,7 @@ static void test_flags_lifted(void) {
     CHECK_EQ((u32)C1(t_litrot, 0), 0x44112233u);         /* insn_exact: a misaligned literal is the aligned word, rotated */
     CHECK_EQ((u32)C2(t_stmwb, 0x02100102u, 0x55u), 0x0210010au); /* insn_exact: stm writeback keeps the low bits (was ...08) */
     CHECK_EQ(RD32(0x02100100u), 0x55u);                  /* ... the stores themselves are aligned */
+    CHECK_EQ((u32)C1(t_bxlocal, 0), 6);                  /* bx_local: the jump to its own second half (was a call to no function) */
     CHECK_EQ((u32)C2(t_blxsub, 5, 7), 19);               /* sub_modes: the routine blx reaches is ARM code (was lifted as Thumb) */
     CHECK_EQ((u32)C2(t_bsub, 7, 3), 4);                  /* entry_first: runs from its entry, not from t_badd's body below it (was 10) */
 }

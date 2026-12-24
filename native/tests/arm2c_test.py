@@ -62,6 +62,7 @@ CASES = [
     ("t_qflag", 0x580, False, "0010a0e301f028e1502000e100000fe1020300e21eff2fe1"),
     ("t_litrot", 0x5a0, False, "01009fe51eff2fe144332211"),
     ("t_stmwb", 0x5c0, False, "0600a0e81eff2fe1"),
+    ("t_bxlocal", 0x5e0, False, "0500a0e30c109fe511ff2fe10900a0e3010080e21eff2fe1f0050002"),
 ]
 # --- fin des CASES ---
 
@@ -150,6 +151,7 @@ def lift():
     lifter.sub_modes = True  # games key "sub_modes": t_blxsub's ARM routine is lifted as ARM
     lifter.jump_shift = True  # games key "jump_shift": t_duff8's entries are 8 bytes (lsl #3)
     lifter.insn_exact = True  # games key "insn_exact": t_rotimm's rotated immediate, t_rrx, t_ldrt, t_qflag, t_litrot, t_stmwb
+    lifter.bx_local = True  # games key "bx_local": t_bxlocal's ldr r1, =<inside>; bx r1 is a goto
     lifter.insn_hooks = {BASE + 0x0e8: 0}  # t_smax, avant bx lr : accroche a une instruction (NDS_INSN)
     for _ in range(4):  # comme native_build.py : drapeaux et sous-routines se decouvrent au fil des passes
         before = len(lifter.flag_funcs) + len(lifter.gosub_funcs)

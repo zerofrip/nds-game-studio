@@ -163,6 +163,18 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   function whose calls all faulted. Pokemon Black 2 main module: 5,199 functions run instead of 3,348 on random
   memory (18,237 calls compared instead of 11,529); with the overlays about 19,600 functions instead of 10,982, with no
   new difference. The report now lists why calls were skipped.
+- Translator test: `lift_diff.py` shows the first differing word of a memory difference, and a return address the
+  game stores in memory (`lr_stored`: a real address under Unicorn, a marker in the lifted code) is listed but not
+  counted as an error.
+- Super Mario 64 DS (ASMP): the save-state test found three translation errors, now fixed for this game (game keys
+  `entry_first`, `msr_apsr`, `sub_modes`, `jump_shift`, `insn_exact`, as Pokemon Black 2, and the new `bx_local`).
+  Two floating-point routines of its ITCM (the ones the SDK enters below their start) ran from the wrong
+  instruction and, with an `rrx` that changed the carry, returned wrong sums; and the SDK routines that turn the IRQ
+  and FIQ bits on or off (`ldr r1, =<own second half>; bx r1`) jumped to an address without a function, which stops
+  the game (`nds_fatal`) when they are reached. `bx_local` turns such a jump into a jump inside the function.
+- Pokemon HeartGold (IPKE): the same game keys. On random memory 17 of its functions gave other results than the
+  ARM code (the ITCM floating-point routines, a dropped rotated immediate in overlay 123, sub-routines entered below
+  their start); with the keys none does (9,363 functions run).
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
   3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks

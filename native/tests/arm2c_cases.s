@@ -324,3 +324,16 @@ t_stmwb:                    @ stores r1, r2 at r0 & ~3, returns r0 + 8 (a misali
     stmia r0!, {r1, r2}
     bx lr
     .size t_stmwb, .-t_stmwb
+
+    .org 0x5e0
+    .globl t_bxlocal
+t_bxlocal:                  @ 6: ldr r1, =<an address in this function>; bx r1 jumps over mov r0, #9 (NitroSDK OS_*Irq)
+    mov r0, #5
+    ldr r1, =t_bxlocal_rest
+    bx r1
+    mov r0, #9
+t_bxlocal_rest:
+    add r0, r0, #1
+    bx lr
+    .ltorg
+    .size t_bxlocal, .-t_bxlocal

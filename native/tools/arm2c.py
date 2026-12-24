@@ -214,6 +214,10 @@ class Lifter:
         # first operand was taken), rrx in an instruction that does not set the flags left C changed (adc/sbc/rsc then
         # added the new C), and ldrt/strt/ldrbt/strbt (the same accesses here) were not translated
         self.insn_exact = False
+        # game key "bx_local": ldr rX, =<address inside this function>; bx rX (NitroSDK OS_EnableIrq-like routines jump
+        # to their own second half) is a goto; it was a call through nds_call_target to an address without a function
+        # (fatal at run time)
+        self.bx_local = False
         self.eh_end_catch = None  # adresse de __end_catch : le jeu lance de vraies exceptions C++ (NDS_EH du PRELUDE)
         self.hook_all = False  # chaque fonction traduite passe par HOOK_ENTRY : un mod peut la remplacer
         self.hooked = {}  # (adresse, nom) -> (nom, k) : nds_hook_slot[k] de la fonction (deux overlays peuvent avoir la meme adresse)
@@ -664,6 +668,10 @@ class Lifter:
                     return self.gosub_ret("lr"), ins.cc in (ARM_CC_AL, 0)
                 return RET, True
             name = self.rv(ins, r)
+            local = self.bx_local_target(ins, r) if self.bx_local else None
+            if local is not None:
+                labels.add(local)
+                return "goto L%08x;" % local, ins.cc in (ARM_CC_AL, 0)
             if self.armcc_thumb and self.cur_thumb:
                 text = self.thumb_table(r, name, labels)
                 if text:
@@ -680,6 +688,27 @@ class Lifter:
             return "CALLF(%s);%s %s" % (callee, load, RET), True
         labels.add(target)
         return "goto L%08x;" % target, not cond
+
+    def bx_local_target(self, ins, r):
+        """ldr rX, =<address in the function the entry is in>; bx rX (NitroSDK OS_*Irq/Fiq: a jump to the rest of
+        the function, in the same instruction set): the address, else None."""
+        prev = self.recent[-1] if self.recent else None
+        if prev is None or prev.mnemonic != "ldr" or prev.address + prev.size != ins.address:
+            return None
+        dst, mem = prev.operands[0], prev.operands[1]
+        if dst.reg != r or mem.type != ARM_OP_MEM or mem.mem.base != ARM_REG_PC or mem.mem.index:
+            return None
+        raw = self.memory(((prev.address + (4 if self.cur_thumb else 8)) & ~3) + mem.mem.disp, 4)
+        if raw is None:
+            return None
+        value = int.from_bytes(raw, "little")
+        target = value & ~1
+        if bool(value & 1) != self.cur_thumb or target == self.entry:
+            return None
+        # the function the entry is in (a sub_ entered in the middle of a function has no size of its own)
+        if any(f <= self.entry < f + size and f <= target < f + size for f, size in self.sizes.items()):
+            return target
+        return None
 
     def pc_write(self, ins, mn, ops, labels):
         src = ops[1]

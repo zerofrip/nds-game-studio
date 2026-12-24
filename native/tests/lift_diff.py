@@ -18,7 +18,8 @@ an overlay's functions run with that overlay alone in memory. Everything it writ
 comes from the rom: keep --out out of the repository. A call is skipped, on both sides, when under Unicorn it leaves
 the loaded code, makes a system call, enters a function the runtime replaces or one that uses cp15, faults, or makes
 an unaligned access (Unicorn does them as ARMv6). Known differences that are not translator errors: an mrs reading
-the caller's flags (r1_flags, not counted), reads out of a table's range that see the stack, mode changes (msr cpsr_c
+the caller's flags (r1_flags, not counted), a return address stored in memory (lr_stored, not counted: lr is
+MAGIC_LR in the lifted code), reads out of a table's range that see the stack, mode changes (msr cpsr_c
 to another mode: banked sp).
 """
 import argparse
@@ -60,7 +61,7 @@ def make_lifter(game, patches, symbols, sizes):
     if "eh_end_catch" in patches:
         lf.eh_end_catch = int(patches["eh_end_catch"], 16)
         lf.arm_stack = False
-    for key in ("armcc_thumb", "mwcc_thumb_switch", "entry_first", "msr_apsr", "sub_modes", "jump_shift", "insn_exact"):
+    for key in ("armcc_thumb", "mwcc_thumb_switch", "entry_first", "msr_apsr", "sub_modes", "jump_shift", "insn_exact", "bx_local"):
         setattr(lf, key, bool(patches.get(key)))
     return lf
 
@@ -526,10 +527,25 @@ def main():
                     bad_items.append(("flags", "%x want %x" % (nzcv, e[2])))
                 if mem != e[3]:
                     diff = sorted(set(mem) ^ set(e[3]) | {k for k in set(mem) & set(e[3]) if mem[k] != e[3][k]})
-                    bad_items.append(("memory", "%d chunks, first %08x" % (len(diff), diff[0])))
+                    k0 = diff[0]
+                    got, want = mem.get(k0), e[3].get(k0)
+                    where = ""
+                    if got is not None and want is not None:  # the first differing word of that chunk
+                        o = next(i for i in range(0, 64, 4) if got[i:i + 4] != want[i:i + 4])
+                        where = ", %08x: %s want %s" % (k0 + o, got[o:o + 4][::-1].hex(), want[o:o + 4][::-1].hex())
+                    elif got is None:
+                        where = ", only Unicorn wrote it"
+                    else:
+                        where = ", only the lifted code wrote it"
+                    # a stored return address: lr is a real address under Unicorn, MAGIC_LR in the lifted code
+                    lr_only = all(k in mem and k in e[3] and all(
+                        mem[k][i:i + 4] == e[3][k][i:i + 4] or mem[k][i:i + 4] == b"\xfe\xff\xff\xff"
+                        for i in range(0, 64, 4)) for k in diff)
+                    bad_items.append(("lr_stored" if lr_only else "memory",
+                                      "%d chunks, first %08x%s" % (len(diff), k0, where)))
             rec = by_func.setdefault((unit, f), [0, 0, [], fn[f], info[f][2]])
             rec[0] += 1
-            if any(k != "r1_flags" for k, _ in bad_items):
+            if any(k not in ("r1_flags", "lr_stored") for k, _ in bad_items):
                 rec[1] += 1
                 for k, _ in bad_items:
                     kinds[k] = kinds.get(k, 0) + 1
