@@ -175,6 +175,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   mwcc bounds a Thumb switch (the upper bound a copy of the lower one minus a constant, or both bounds from the
   literal pool) are translated; two such switches were left untranslated (one in overlay 2, one in overlay 70).
   Translator tests: `t_swcb`, `t_swlit`.
+- Pokemon HeartGold (IPKE), 3DS: the field uses the partial texture update of Pokemon Black 2 (`nds_tex_partial`,
+  now set for IPKE too). New Bark Town while walking: 148-150 frames shown in 5 seconds instead of 110-117 (3D about
+  7 ms a frame); in the house 210 (3D 5.4 ms a frame instead of 9-10). Screens checked on the console
+  (room, house, town): unchanged.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a
@@ -203,7 +207,7 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   their start); with the keys none does (9,363 functions run).
 - Pokemon Black 2 (IREO), 3DS: on the field the game rewrites a little texture memory almost every frame, and each
   change made the 3D renderer forget and decode again every texture (about 78,000 texels, 52 ms a frame on the
-  3DS). `nds_tex_partial` (IREO only) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks
+  3DS). `nds_tex_partial` (IREO; IPKE since) compares the texture memory in 2 KB blocks and the palettes in 256-byte blocks
   and decodes again only the textures that read a changed block (texels, 4x4 indices, palette); their GPU copies are
   deleted at the next frame. When the decoded-texture arena is half full the old full reset runs. Town at night:
   3D 5.7 ms a frame, 116 frames shown in 5 seconds instead of 56; the pictures are unchanged.
