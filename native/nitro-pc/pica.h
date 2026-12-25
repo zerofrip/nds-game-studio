@@ -46,6 +46,7 @@ typedef struct {
 } PicaScreen;
 
 int pica_compose_init(void);   /* 1 if the composition can be used (once; later calls return the first answer) */
+int pica_layer16(void);          /* nds_layer16: engine 1 in an RGBA 5551 texture (gfx.c layer_row16); 0 if not composing */
 unsigned int *pica_layer(int engine); /* the tiled 256x256 RGBA texture of engine 0 (main) or 1 (sub) for the next frame */
 void pica_release(void);       /* the 3D is submitted and stays on the GPU: no read-back */
 void pica_present(const PicaScreen *engines, int top_engine); /* both screens (engines[0] main, [1] sub), shown */

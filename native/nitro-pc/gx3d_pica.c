@@ -535,6 +535,19 @@ int pica_compose_init(void) {
 
 unsigned int *pica_layer(int engine) { return layer_tex[layer_buf][engine & 1].data; }
 
+static unsigned layer_flush[2] = {LAYER_BYTES, LAYER_BYTES}; /* the bytes of each engine's texture the CPU writes */
+
+/* nds_layer16: engine B's textures become RGBA 5551; only its rows 0..191 are written (and flushed) */
+int pica_layer16(void) {
+    if (compose_ready != 1) return 0;
+    for (int b = 0; b < 2; b++) {
+        layer_tex[b][1].fmt = GPU_RGBA5551;
+        layer_tex[b][1].size = 256 * 256 * 2;
+    }
+    layer_flush[1] = W * H * 2;
+    return 1;
+}
+
 void pica_release(void) {
     pica_stage = 0;
     LightLock_Unlock(&gpu_lock);
@@ -563,7 +576,7 @@ void pica_present(const PicaScreen *engines, int top_engine) {
     LightLock_Lock(&gpu_lock);
     pica_stage = 4;
     if (edge_pending) edge_pass(); /* the 3D frame of this picture (pica_release) */
-    for (int e = 0; e < 2; e++) svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)layer_tex[layer_buf][e].data, LAYER_BYTES); /* not through GSP: much faster */
+    for (int e = 0; e < 2; e++) svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)layer_tex[layer_buf][e].data, layer_flush[e]); /* not through GSP: much faster */
     C3D_FrameBegin(0);
     C3D_BindProgram(&prog);
     C3D_SetAttrInfo(&attr);

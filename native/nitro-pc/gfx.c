@@ -238,6 +238,24 @@ static void layer_row(const u32 *s, u32 *tex, int y, int with3d) {
         d[21] = layer_px(s[7], with3d);
     }
 }
+
+/* nds_layer16: engine B (never with the 3D) in an RGBA 5551 texture: half the bytes to write, no table */
+static int layer16;
+static inline u16 layer_px16(u32 p) { return (u16)((p & 31) << 11 | (p & 0x3E0) << 1 | ((p >> 9) & 0x3E) | 1); }
+
+static void layer_row16(const u32 *s, u16 *d, int y) {
+    d += (y >> 3) * 32 * 64 + tile_at[(y & 7) * 8];
+    for (int tx = 0; tx < 32; tx++, s += 8, d += 64) {
+        d[0] = layer_px16(s[0]);
+        d[1] = layer_px16(s[1]);
+        d[4] = layer_px16(s[2]);
+        d[5] = layer_px16(s[3]);
+        d[16] = layer_px16(s[4]);
+        d[17] = layer_px16(s[5]);
+        d[20] = layer_px16(s[6]);
+        d[21] = layer_px16(s[7]);
+    }
+}
 #endif
 
 /* the buffers of one line; each band of lines has its own (gfx_parallel) */
@@ -255,10 +273,21 @@ static u16 tile_src[64]; /* the reverse of tile_at: texel k of a tile comes from
 
 /* lines y0..y of one row of tiles (L->rows) into the texture; a whole row of tiles is written tile by tile, in
  * memory order (one place after the other, whole cache lines), a part of one line by line */
-static void layer_rows(const struct Line *L, u32 *tex, int y0, int y, int with3d) {
+static void layer_rows(const struct Line *L, u32 *tex, int y0, int y, int with3d, int t16) {
     int r0 = y0 > (y & ~7) ? y0 & 7 : 0, r1 = y & 7;
     if (r0 || r1 != 7) {
-        for (int r = r0; r <= r1; r++) layer_row(L->rows[r], tex, (y & ~7) + r, with3d);
+        for (int r = r0; r <= r1; r++) {
+            if (t16) layer_row16(L->rows[r], (u16 *)tex, (y & ~7) + r);
+            else layer_row(L->rows[r], tex, (y & ~7) + r, with3d);
+        }
+        return;
+    }
+    if (t16) {
+        u16 *d = (u16 *)tex + (y >> 3) * 32 * 64;
+        for (int tx = 0; tx < 32; tx++, d += 64) {
+            const u32 *s = &L->rows[0][tx * 8];
+            for (int k = 0; k < 64; k++) d[k] = layer_px16(s[tile_src[k]]);
+        }
         return;
     }
     u32 *d = tex + (y >> 3) * 32 * 64;
@@ -752,7 +781,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
                         }
             }
 #ifdef __3DS__
-            if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d);
+            if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d, layer16 && !e->main);
 #endif
             continue;
         }
@@ -778,7 +807,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
                         if (L->obj[x] != NOPIX && L->prio[x] == p) out[x] = L->obj[x];
             }
 #ifdef __3DS__
-            if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d);
+            if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d, layer16 && !e->main);
 #endif
             continue;
         }
@@ -863,7 +892,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
             out[x] = PIXEL(col, K_SOLID, 0);
         }
 #ifdef __3DS__
-        if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d);
+        if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d, layer16 && !e->main);
 #endif
     }
 }
@@ -1154,14 +1183,17 @@ int gx_gpu_picture(void); /* gx3d.c */
 static int gpu_compose = -1;
 
 /* the 256x192 pixels of an engine drawn without lines() (white, VRAM display) as its GPU texture */
-typedef struct { const u32 *raw; u32 *tex; int with3d; volatile long next; } Layer;
+typedef struct { const u32 *raw; u32 *tex; int with3d; volatile long next; int t16; } Layer;
 
 static void layer_band(void *arg, int band, int bands) {
     Layer *L = arg;
     for (;;) {
         int ty = (int)__sync_fetch_and_add(&L->next, 1); /* a row of tiles: 8 lines */
         if (ty >= 24) return;
-        for (int r = 0; r < 8; r++) layer_row(L->raw + (ty * 8 + r) * 256, L->tex, ty * 8 + r, L->with3d);
+        for (int r = 0; r < 8; r++) {
+            if (L->t16) layer_row16(L->raw + (ty * 8 + r) * 256, (u16 *)L->tex, ty * 8 + r);
+            else layer_row(L->raw + (ty * 8 + r) * 256, L->tex, ty * 8 + r, L->with3d);
+        }
     }
 }
 
@@ -1233,7 +1265,7 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
         }
         u32 dm = (*(const u32 *)e->io >> 16) & 3;
         if (dm == 0 || (e->main && dm == 2)) { /* render_engine filled raw without lines() */
-            Layer L = {raw[i], ep.tex, with3d, 0};
+            Layer L = {raw[i], ep.tex, with3d, 0, layer16 && i == 1};
             gfx_parallel(layer_band, &L);
         }
         u32 mb = *(const u16 *)(e->io + 0x6C);
@@ -1259,6 +1291,8 @@ static int gpu_compose_on(void) {
                 tile_at[y * 8 + x] = (u8)((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3));
         for (int y = 0; y < 8; y++)
             for (int x = 0; x < 8; x++) tile_src[tile_at[y * 8 + x]] = (u16)(y * 256 + x);
+        extern const u32 nds_layer16; /* per game (games/patches.json) */
+        layer16 = gpu_compose && nds_layer16 && pica_layer16();
         if (nds_gpu_compose) nds_log("2D: %s", gpu_compose ? "composed by the GPU" : "the GPU composition cannot be used, CPU composition");
     }
     return gpu_compose;

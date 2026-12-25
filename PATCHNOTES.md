@@ -211,6 +211,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   value, IPKE only) `bg_text` notes when every tile row of a line was empty, and the painting of the line passes over
   that background. Checked on the console: 9,905,471 lines passed over, every one of them really empty. New Bark Town:
   painting the top screen's lines takes about 0.7 ms a frame instead of about 2.0.
+- Pokemon HeartGold (IPKE), 3DS: the picture of engine B (usually the bottom screen) goes to the GPU in 16-bit colour (RGBA 5551). With
+  `nds_layer16` (new value, IPKE only) engine B, which never shows 3D, writes half the bytes and converts each
+  colour with a few shifts instead of tables. The DS colours have 5 bits per channel, so no colour is lost; the
+  GPU widens them to 8 bits itself, at most 1 in 255 away from the old table. New Bark Town: the 2D of engine B
+  takes about 10.5 ms a frame instead of 11.8 (on the slower core), 287-291 frames shown in 5 seconds.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a
