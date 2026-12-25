@@ -5366,6 +5366,7 @@
    "nds_bg_fast": "1",
    "nds_paint_skip": "1",
    "nds_layer16": "1",
+   "nds_obj_fast": "1",
    "nds_nvram": "1",
    "nds_gxfifo_irq": "1",
    "nds_tp_validity": "1",

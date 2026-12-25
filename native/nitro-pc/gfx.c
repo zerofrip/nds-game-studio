@@ -506,6 +506,7 @@ static void obj_list(Eng *e, u8 *list) {
     e->nobjs = n;
 }
 
+extern const u32 nds_obj_fast; /* per game (games/patches.json): a plain object's tile row read in one load (render_objs) */
 static void render_objs(const Eng *e, int y) {
     Line *L = e->ln;
     const u8 (*sw)[4] = obj_w, (*sh)[4] = obj_h;
@@ -557,6 +558,53 @@ static void render_objs(const Eng *e, int y) {
         int c256 = (a0 >> 13) & 1;
         if (mode != 2) seen |= 1u << prio;
         int bx0 = ox < 0 ? -ox : 0, bx1 = ox + bw > 256 ? 256 - ox : bw; /* the part on the screen */
+        if (nds_obj_fast && !affine && mode != 3) {
+            /* the pixels of one tile row (w is a multiple of 8: bx and tx share the tile edges) in one or two words; an
+             * empty row is passed over at once */
+            int flip = (a1 >> 12) & 1;
+            int ty = (a1 & 0x2000) ? h - 1 - ly : ly;
+            for (int bx = bx0; bx < bx1;) {
+                int run = 8 - (bx & 7);
+                if (bx + run > bx1) run = bx1 - bx;
+                int tc = (flip ? w - 1 - bx : bx) >> 3; /* the tile column */
+                u32 lo, hi = 0;
+                if (c256) {
+                    u32 off = map1d ? tile * boundary + (ty >> 3) * (w >> 3) * 64 + tc * 64
+                                    : (((tile & ~1u) + (ty >> 3) * 32 + tc * 2) & 0x3FF) * 32;
+                    off += (ty & 7) * 8;
+                    lo = *(const u32 *)(vobj + (off & omask));
+                    hi = *(const u32 *)(vobj + ((off + 4) & omask));
+                } else {
+                    u32 off = map1d ? tile * boundary + (ty >> 3) * (w >> 3) * 32 + tc * 32
+                                    : ((tile + (ty >> 3) * 32 + tc) & 0x3FF) * 32;
+                    lo = *(const u32 *)(vobj + ((off + (ty & 7) * 4) & omask));
+                }
+                if (!(lo | hi)) { bx += run; continue; }
+                for (int k = 0; k < run; k++, bx++) {
+                    int q = (flip ? w - 1 - bx : bx) & 7; /* the pixel in the tile row */
+                    u32 c;
+                    u16 color;
+                    if (c256) {
+                        c = ((q & 4) ? hi : lo) >> ((q & 3) * 8) & 0xFF;
+                        if (!c) continue;
+                        if (objext) color = *(const u16 *)(objext + (pal * 256 + c) * 2) & 0x7FFF;
+                        else color = pal_obj[c] & 0x7FFF;
+                    } else {
+                        c = lo >> (q * 4) & 15;
+                        if (!c) continue;
+                        color = pal_obj[pal * 16 + c] & 0x7FFF;
+                    }
+                    int sx = ox + bx;
+                    if (mode == 2) { lwin[sx] = 1; continue; }
+                    if (prio <= lprio[sx] || lobj[sx] == NOPIX) {
+                        lobj[sx] = color;
+                        lprio[sx] = prio;
+                        lsemi[sx] = mode == 1;
+                    }
+                }
+            }
+            continue;
+        }
         for (int bx = bx0; bx < bx1; bx++) {
             int sx = ox + bx;
             int tx, ty;

@@ -216,6 +216,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   colour with a few shifts instead of tables. The DS colours have 5 bits per channel, so no colour is lost; the
   GPU widens them to 8 bits itself, at most 1 in 255 away from the old table. New Bark Town: the 2D of engine B
   takes about 10.5 ms a frame instead of 11.8 (on the slower core), 287-291 frames shown in 5 seconds.
+- Pokemon HeartGold (IPKE), 3DS: the sprites are drawn faster. With `nds_obj_fast` (new value, IPKE only) a sprite
+  that is not rotated and not a bitmap reads a tile row in one load and skips an empty row at once. Checked on the
+  console against the old drawing: 20,900,000 lines (2,589,141 with sprites), none different. New Bark Town:
+  engine B about 3.3 ms a frame instead of 3.9.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a
