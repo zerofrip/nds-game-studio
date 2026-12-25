@@ -203,6 +203,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   Then the depth buffer is untiled by the GPU before the test, which reads it in order and skips a pixel whose four
   neighbours share its polygon ID: checked on the console against the tiled test (4,440 frames, no differing mark);
   New Bark Town about 265 frames in 5 seconds.
+- Pokemon HeartGold (IPKE), 3DS: the 2D backgrounds are read faster. With `nds_bg_fast` (new value, IPKE only) a
+  text background reads the 8 pixels of a tile row in one load and fills an empty row at once. Checked on the console
+  against the old reading: 15,149,588 background lines, none different. New Bark Town: about 280 frames shown in
+  5 seconds instead of about 265 (top screen backgrounds 2.4 ms a frame instead of 4.6).
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a

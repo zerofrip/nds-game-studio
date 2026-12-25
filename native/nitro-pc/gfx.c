@@ -275,6 +275,7 @@ static inline u8 bg8(const Eng *e, u32 off) { return e->vram_bg[off & e->bg_mask
 static inline u16 obj16(const Eng *e, u32 off) { return *(const u16 *)(e->vram_obj + (off & e->obj_mask & ~1u)); }
 static inline u8 obj8(const Eng *e, u32 off) { return e->vram_obj[off & e->obj_mask]; }
 
+extern const u32 nds_bg_fast; /* per game (games/patches.json): a tile row read in one load (bg_text) */
 static void bg_text(const Eng *e, int n, int y, u32 cnt) {
     u16 *out = e->ln->bg[n];
     u32 hof = io16(e, 0x10 + n * 4) & 0x1FF, vof = io16(e, 0x12 + n * 4) & 0x1FF;
@@ -305,6 +306,34 @@ static void bg_text(const Eng *e, int n, int y, u32 cnt) {
         int run = 8 - (int)(xx & 7);
         if (run > 256 - x) run = 256 - x;
         u32 px = xx & 7;
+        if (nds_bg_fast) { /* the 8 pixels of the tile row in one or two words: an empty row is filled at once */
+            if (c256) {
+                const u32 *row = (const u32 *)(e->vram_bg + ((cb + tile * 64 + py * 8) & e->bg_mask));
+                u32 lo = row[0], hi = row[1];
+                if (!(lo | hi)) {
+                    for (int k = 0; k < run; k++) out[x++] = NOPIX;
+                    continue;
+                }
+                const u16 *pal = ext ? (const u16 *)(ext + (ent >> 12) * 512) : (const u16 *)e->pal_bg;
+                for (int k = 0; k < run; k++, x++, px++) {
+                    u32 q = px ^ hflip;
+                    u32 c = ((q & 4) ? hi : lo) >> ((q & 3) * 8) & 0xFF;
+                    out[x] = c ? pal[c] & 0x7FFF : NOPIX;
+                }
+            } else {
+                u32 bits = *(const u32 *)(e->vram_bg + ((cb + tile * 32 + py * 4) & e->bg_mask));
+                if (!bits) {
+                    for (int k = 0; k < run; k++) out[x++] = NOPIX;
+                    continue;
+                }
+                const u16 *pal = (const u16 *)e->pal_bg + (ent >> 12) * 16;
+                for (int k = 0; k < run; k++, x++, px++) {
+                    u32 c = bits >> ((px ^ hflip) * 4) & 15;
+                    out[x] = c ? pal[c] & 0x7FFF : NOPIX;
+                }
+            }
+            continue;
+        }
         if (c256) {
             const u8 *row = e->vram_bg + ((cb + tile * 64 + py * 8) & e->bg_mask);
             const u16 *pal = ext ? (const u16 *)(ext + (ent >> 12) * 512) : (const u16 *)e->pal_bg;
