@@ -245,6 +245,7 @@ typedef struct Line {
     u16 bg[4][256];
     u16 obj[256];
     u8 prio[256], semi[256], win[256], mask[256];
+    u8 bgany[4]; /* nds_paint_skip: 0 when the background's line is surely empty (bg_text), else 1 */
     u32 oprio; /* render_objs: bit p set if an object of priority p is on the line */
     u32 rows[8][256]; /* lines with a GPU texture: the lines of one row of tiles before layer_rows (no screen buffer) */
 } Line;
@@ -293,6 +294,7 @@ static void bg_text(const Eng *e, int n, int y, u32 cnt) {
     }
     u32 ty = yy >> 3, ymap = sb;
     if (ty >= 32) { ymap += (w == 512) ? KB(4) : KB(2); ty -= 32; }
+    int any = !nds_bg_fast; /* nds_paint_skip: a pixel may show (the fast path knows an empty row) */
     /* a tile at a time: one map entry, one row of 8 pixels (contiguous in VRAM, as the mask keeps 8-byte rows whole) */
     for (int x = 0; x < 256;) {
         u32 xx = (x + hof) & (w - 1);
@@ -314,6 +316,7 @@ static void bg_text(const Eng *e, int n, int y, u32 cnt) {
                     for (int k = 0; k < run; k++) out[x++] = NOPIX;
                     continue;
                 }
+                any = 1;
                 const u16 *pal = ext ? (const u16 *)(ext + (ent >> 12) * 512) : (const u16 *)e->pal_bg;
                 for (int k = 0; k < run; k++, x++, px++) {
                     u32 q = px ^ hflip;
@@ -326,6 +329,7 @@ static void bg_text(const Eng *e, int n, int y, u32 cnt) {
                     for (int k = 0; k < run; k++) out[x++] = NOPIX;
                     continue;
                 }
+                any = 1;
                 const u16 *pal = (const u16 *)e->pal_bg + (ent >> 12) * 16;
                 for (int k = 0; k < run; k++, x++, px++) {
                     u32 c = bits >> ((px ^ hflip) * 4) & 15;
@@ -352,6 +356,7 @@ static void bg_text(const Eng *e, int n, int y, u32 cnt) {
             }
         }
     }
+    e->ln->bgany[n] = (u8)any;
 }
 
 static void aff_line(const Eng *e, int n, int y, s32 *sx, s32 *sy, s32 *dx, s32 *dy) {
@@ -619,6 +624,7 @@ static inline u16 darken(u16 c, u32 evy) {
  * renvoie 1 pour la 3D seule (bit 24), 2 pour l'image du moteur principal (2D + 3D), 0 sinon */
 extern const u32 nds_capture_3d;
 extern const u32 nds_3d_bright; /* per game (games/patches.json): brightness changes on the 3D (lines) */
+extern const u32 nds_paint_skip; /* per game: a background line that bg_text found empty is not painted (lines) */
 extern const u32 nds_blend_paint; /* per game (games/patches.json): the two top layers painted, without a window (lines) */
 extern const u32 nds_semi_paint; /* per game: painted lines also with second targets but no first target (lines) */
 /* nds_capture_blend (Pokemon Black 2's title, motion blur): also source A blended with source B = the displayed bank itself,
@@ -721,6 +727,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
                 continue;
             }
             int kind = bg_kind(mode, n);
+            L->bgany[n] = 1;
             if (kind == 0) bg_text(e, n, y, cnts[n]);
             else if (kind == 1) bg_affine(e, n, y, cnts[n]);
             else bg_extended(e, n, y, cnts[n]);
@@ -758,6 +765,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
                         for (int x = 0; x < 256; x++) out[x] |= K_3D << 16;
                         continue;
                     }
+                    if (nds_paint_skip && !L->bgany[n]) continue; /* nothing of it on this line */
                     const u16 *bg = L->bg[n];
                     for (int x = 0; x < 256; x++) {
                         u32 c = bg[x];

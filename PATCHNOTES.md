@@ -207,6 +207,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   text background reads the 8 pixels of a tile row in one load and fills an empty row at once. Checked on the console
   against the old reading: 15,149,588 background lines, none different. New Bark Town: about 280 frames shown in
   5 seconds instead of about 265 (top screen backgrounds 2.4 ms a frame instead of 4.6).
+- Pokemon HeartGold (IPKE), 3DS: a background line that is empty is no longer painted. With `nds_paint_skip` (new
+  value, IPKE only) `bg_text` notes when every tile row of a line was empty, and the painting of the line passes over
+  that background. Checked on the console: 9,905,471 lines passed over, every one of them really empty. New Bark Town:
+  painting the top screen's lines takes about 0.7 ms a frame instead of about 2.0.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a

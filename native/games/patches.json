@@ -5364,6 +5364,7 @@
    "nds_semi_paint": "1",
    "nds_gpu_edge": "2",
    "nds_bg_fast": "1",
+   "nds_paint_skip": "1",
    "nds_nvram": "1",
    "nds_gxfifo_irq": "1",
    "nds_tp_validity": "1",
