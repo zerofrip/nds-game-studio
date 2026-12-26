@@ -38,6 +38,8 @@ static void snd_list(u32 addr) {
          * 4 apart (OUTPUT_SELECTOR = 21, SHARED_WORK = 25). Without SHARED_WORK the game's replies never come and its
          * command queue fills up (8 lists), then it waits forever. */
         if (nds_snd_launch_ids && c->id >= 21) id = c->id + 4;
+        /* its command 2 is PAUSE_SEQ (player, pause): taken for PREPARE_SEQ, a pause gave a sequence at address 1 */
+        if (nds_snd_launch_ids && c->id == 2) id = 4;
         static int snd_log = -1, snd_logged; /* essais : --snd-log ecrit les 200 premieres commandes du son */
         if (snd_log < 0) snd_log = nds_arg("--snd-log", 0);
         if (snd_log && snd_logged++ < 200) nds_log("son : commande %u (jeu %u) %x %x %x %x", id, c->id, c->arg[0], c->arg[1], c->arg[2], c->arg[3]);

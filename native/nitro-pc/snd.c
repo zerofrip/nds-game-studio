@@ -50,6 +50,9 @@ extern const u32 nds_snd_prio;
  * lets a track the game gave its own channels use them; square-wave and noise channels the game starts itself play;
  * the master volume applies */
 extern const u32 nds_snd_cmds;
+/* nds_snd_random (Super Mario 64 DS): 0xA0 gives the next command a random last argument between two values (the
+ * sparkle of the title screen: its pitch, volume and rests); without it the command is skipped */
+extern const u32 nds_snd_random;
 
 static void tables_init(void) {
     double step = nds_snd_db ? 1.0 / 1.0115794542 : 1.0 / 1.00115794542; /* nds_snd_db: 10^(-0.1/20) */
@@ -234,6 +237,8 @@ typedef struct {
     u8 finish_wait, has_mask; /* nds_snd_cmds: waits for its notes to end; channels given by the game */
     s8 ext_pan;               /* nds_snd_cmds: the game's pan, pitch (1/64 semitone) */
     s16 ext_pitch;
+    u8 rnd_buf[8], rnd_len;   /* nds_snd_random: the command with its drawn argument, played from here, then rnd_back */
+    const u8 *rnd_back;
 } Track;
 
 typedef struct {
@@ -546,6 +551,7 @@ static void track_tick(Player *pl, Track *tr) {
     }
     int guard = 4096;
     while (tr->active && tr->wait <= 0 && !tr->finish_wait && guard-- > 0) {
+        if (tr->rnd_back && tr->pc == tr->rnd_buf + tr->rnd_len) { tr->pc = tr->rnd_back; tr->rnd_back = 0; }
         const u8 *pc = tr->pc;
         u32 op = *pc++;
         int cond_ok = 1;
@@ -691,6 +697,30 @@ static void track_tick(Player *pl, Track *tr) {
             } else if (op == 0xA0) {
                 /* valeur aleatoire pour la commande suivante : on saute ses octets */
                 u32 sub = *pc++;
+                int known = sub <= 0x81 || (sub >= 0xB0 && sub <= 0xBD) || (sub >= 0xC0 && sub < 0xF0);
+                if (nds_snd_random && cond_ok && known) {
+                    static u32 seed = 0x6C078965u;
+                    u8 *b = tr->rnd_buf;
+                    int n = 0;
+                    b[n++] = (u8)sub;
+                    if (sub < 0x80 || (sub >= 0xB0 && sub <= 0xBD)) b[n++] = *pc++; /* velocity, variable */
+                    s32 lo = (s16)(pc[0] | pc[1] << 8), hi = (s16)(pc[2] | pc[3] << 8);
+                    pc += 4;
+                    seed = seed * 1664525u + 1013904223u;
+                    s32 v = hi > lo ? lo + (s32)(((u32)(hi - lo + 1) * (seed >> 16)) >> 16) : lo;
+                    if (sub <= 0x81) { /* length, rest, program: a variable-length number */
+                        u32 u = v < 0 ? 0 : (u32)v;
+                        int k = 0;
+                        while (k < 3 && (u >> (7 * (k + 1)))) k++;
+                        for (; k > 0; k--) b[n++] = (u8)(0x80 | ((u >> (7 * k)) & 0x7F));
+                        b[n++] = (u8)(u & 0x7F);
+                    } else if (sub <= 0xBD || sub >= 0xE0) { b[n++] = (u8)v; b[n++] = (u8)(v >> 8); }
+                    else b[n++] = (u8)v;
+                    tr->rnd_len = (u8)n;
+                    tr->rnd_back = pc;
+                    tr->pc = b;
+                    continue;
+                }
                 if (sub < 0x80) { pc += 1; pc += 4; }
                 else if (sub >= 0xB0 && sub <= 0xBD) { pc += 1; pc += 4; }
                 else if (sub >= 0xE0 && sub < 0xF0) pc += 4;
@@ -741,7 +771,9 @@ static void player_start(Player *pl, const u8 *base, u32 off, const u8 *bank) {
     }
     if (nds_snd_cmds) /* the firmware starts a sequence with its own variables at -1 */
         for (u32 n = 0; n < 16; n++) { s16 *v = var_ptr(pl, n, 0); if (v) *v = -1; }
-    if (nds_snd_alloc && base[off] == 0xFE) { /* reserved tracks: their start comes with 0x93 */
+    /* only a sequence in main memory is read here (a bad address stopped the 3DS; Super Mario 64 DS's pause, taken for a
+     * prepare, gave address 1) */
+    if (nds_snd_alloc && HOST2DS(base) + off - 0x02000000u < 0x01000000u && base[off] == 0xFE) { /* reserved tracks: their start comes with 0x93 */
         u32 mask = base[off + 1] | (u32)base[off + 2] << 8;
         for (int t = 1; t < 16; t++) {
             if (!(mask & (1u << t))) continue;

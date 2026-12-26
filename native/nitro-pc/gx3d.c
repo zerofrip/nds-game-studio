@@ -819,6 +819,11 @@ static u8 *id_buf;
 /* per game (games/patches.json): a translucent polygon leaves the polygon ID under it, as on the DS, so the edge
  * marking only follows the opaque polygons (Pokemon HeartGold: the wind of New Bark Town was drawn in the edge colour) */
 extern const u32 nds_edge_opaque;
+/* per game: a translucent pixel is not drawn over a translucent pixel of the same polygon ID, as on the DS (Super Mario
+ * 64 DS: Princess Peach is translucent, alpha 28, without depth writes; the back of her crown was drawn over her face).
+ * tid_buf: 0, or 1 + the ID of the translucent pixel drawn there */
+extern const u32 nds_trans_id;
+static u8 *tid_buf;
 
 typedef struct { float sx, sy, iw, zw, rw, gw, bw, sw, tw; } SV;
 typedef struct { SV sv[10]; const u32 *texels; s32 tex_w, tex_h; u8 rep_s, rep_t, flip_s, flip_t, alpha_tex; } Prep;
@@ -916,6 +921,7 @@ static void draw_poly(const Poly *p, const Prep *q, const Raster *ra, int y0, in
         u32 *colors = color_buf + y * ra->w;
         float *depths = z_buf + y * ra->w;
         u8 *ids = id_buf + y * ra->w;
+        u8 *tids = tid_buf ? tid_buf + y * ra->w : 0;
         for (int x = x0; x <= x1; x++, iw += diw, zw += dzw, rw += drw, gw += dgw, bw += dbw, sw += dsw, tcw += dtw) {
             float w = 1.0f / iw;
             /* z/w varie lineairement a l'ecran ; mode W de l'echange : la profondeur est w */
@@ -1012,6 +1018,8 @@ static void draw_poly(const Poly *p, const Prep *q, const Raster *ra, int y0, in
             }
             if (alpha_test && a <= aref) continue;
             if (!a) continue;
+            int tpix = a < 255; /* nds_trans_id: a translucent pixel */
+            if (tids && tpix && tids[x] == pid + 1) continue;
             u32 d = colors[x];
             if (blend_on && a < 255 && (d >> 24)) {
                 u32 inv = 255 - a;
@@ -1023,6 +1031,7 @@ static void draw_poly(const Poly *p, const Prep *q, const Raster *ra, int y0, in
             colors[x] = (u32)cr | ((u32)cg << 8) | ((u32)cb << 16) | (a << 24);
             if (update_depth) depths[x] = z;
             if (!keep_id) ids[x] = pid;
+            if (tids) tids[x] = tpix ? (u8)(pid + 1) : 0;
         }
     }
 }
@@ -1042,6 +1051,7 @@ static void clear_band(void *arg, int band, int bands) {
         z_buf[i] = zclear;
         id_buf[i] = clear_id;
     }
+    if (tid_buf) nds_zero(tid_buf + y0 * ra->w, (u32)((y1 - y0) * ra->w));
 }
 
 /* Chaque fil prend la prochaine bande libre : les bandes chargees ne retardent pas tout le monde */
@@ -1188,6 +1198,7 @@ static int gpu_render(const Raster *ra) {
     /* nds_edge_aa (Pokemon HeartGold): with the anti-aliasing, the DS blends an edge pixel with the pixel behind it */
     extern const u32 nds_edge_aa;
     f.edge_aa = f.edge && nds_edge_aa && (st->disp3d & 0x10);
+    f.trans_id = nds_trans_id && !f.edge;
     pica_begin(&f);
     int highlight = (st->disp3d >> 1) & 1;
     for (int pass = 0; pass < 2; pass++) {
@@ -1237,6 +1248,9 @@ static int gpu_render(const Raster *ra) {
             q.depth_equal = (attr >> 14) & 1;
             q.id = (attr >> 24) & 63;
             q.keep_id = nds_edge_opaque && p->translucent;
+            /* nds_trans_id: the GPU tests by polygon, not by pixel: with alpha 31, a translucent texture (A3I5, A5I3)
+             * neither tests nor marks */
+            q.tid = !p->translucent ? 0x80 : raw_alpha < 31 ? (unsigned char)(0x40 | ((attr >> 24) & 63)) : 0;
             pica_poly(&q);
         }
     }
@@ -1320,6 +1334,7 @@ const u32 *gx_render(int w, int h, int k, int margin) {
         color_buf = os_mem_alloc(0, MAX_W * MAX_H * 4);
         z_buf = os_mem_alloc(0, MAX_W * MAX_H * 4);
         id_buf = os_mem_alloc(0, MAX_W * MAX_H);
+        if (nds_trans_id) tid_buf = os_mem_alloc(0, MAX_W * MAX_H);
         tex_arena = os_mem_alloc(0, TEX_ARENA * 4);
         if (!color_buf || !z_buf || !id_buf || !tex_arena) nds_fatal("memoire insuffisante pour la 3D");
     }
@@ -1377,6 +1392,55 @@ const u32 *gx_render(int w, int h, int k, int margin) {
 
 u32 nds_swaps;
 
+/* nds_trans_id: the DS draws the translucent polygons sorted by their lowest, then their highest screen row (top row 0),
+ * the list order among equals, unless SWAP_BUFFERS bit 0 asks for the list order; with the ID rule the first one drawn
+ * at a pixel stays. The translucent polygons of the list are put in that order in their own slots (the opaque ones are
+ * drawn first and keep theirs). */
+static void trans_sort(Poly *list, int n) {
+    static u32 key[MAX_POLYS];
+    static u16 at[MAX_POLYS], idx[MAX_POLYS], tmp_idx[MAX_POLYS]; /* at: the list slot of the m-th translucent polygon */
+    static Poly hold;
+    int m = 0;
+    float h = (float)(vp_y2 - vp_y1 + 1) * 0.5f;
+    for (int i = 0; i < n; i++) {
+        const Poly *p = &list[i];
+        if (!p->translucent) continue;
+        s32 top = 1 << 20, bottom = -(1 << 20);
+        for (int j = 0; j < p->n; j++) {
+            float w = p->v[j].w;
+            s32 y = w > 0 ? 191 - vp_y1 - (s32)ffloor((p->v[j].y / w + 1.0f) * h) : 0;
+            y = y < 0 ? 0 : y > 255 ? 255 : y;
+            if (y < top) top = y;
+            if (y > bottom) bottom = y;
+        }
+        key[m] = (u32)bottom << 8 | (u32)top;
+        at[m] = (u16)i;
+        idx[m] = (u16)m;
+        m++;
+    }
+    if (m < 2) return;
+    for (int w = 1; w < m; w *= 2) /* merge sort: stable */
+        for (int lo = 0; lo < m; lo += 2 * w) {
+            int mid = lo + w < m ? lo + w : m, hi = lo + 2 * w < m ? lo + 2 * w : m, a = lo, b = mid, o = lo;
+            while (a < mid || b < hi) tmp_idx[o++] = b >= hi || (a < mid && key[idx[a]] <= key[idx[b]]) ? idx[a++] : idx[b++];
+            for (int i = lo; i < hi; i++) idx[i] = tmp_idx[i];
+        }
+    /* slot at[k] takes the polygon of slot at[idx[k]]: the cycles of the permutation, one polygon held aside */
+    for (int k = 0; k < m; k++) tmp_idx[k] = 0;
+    for (int k = 0; k < m; k++) {
+        if (tmp_idx[k] || idx[k] == k) continue;
+        nds_copy(&hold, &list[at[k]], sizeof(Poly));
+        int j = k;
+        while (idx[j] != k) {
+            nds_copy(&list[at[j]], &list[at[idx[j]]], sizeof(Poly));
+            tmp_idx[j] = 1;
+            j = idx[j];
+        }
+        nds_copy(&list[at[j]], &hold, sizeof(Poly));
+        tmp_idx[j] = 1;
+    }
+}
+
 /* appele a chaque VBlank par le fil du jeu : si le jeu a demande l'echange, sa liste part au dessin */
 void gx_begin_frame(void) {
     if (!swap_pending) return;
@@ -1404,6 +1468,7 @@ void gx_begin_frame(void) {
     st->vy1 = vp_y1;
     st->vx2 = vp_x2;
     st->vy2 = vp_y2;
+    if (nds_trans_id && !(swap_flags & 1)) trans_sort(polys[build], poly_count[build]);
     REG16(IO + 0x604) = (u16)poly_count[build];
     while (__sync_lock_test_and_set(&list_lock, 1)) os_yield();
     int t = list_ready;

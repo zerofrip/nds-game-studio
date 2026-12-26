@@ -39,7 +39,7 @@ static int texc_full, tex_dirty;
 static u8 morton[64];
 
 /* the state that a batch of triangles shares */
-typedef struct { const unsigned int *texels; u16 tw, th; u8 wrap_s, wrap_t, decal, alpha_tex, depth_write, depth_equal, id, keep_id; } Key;
+typedef struct { const unsigned int *texels; u16 tw, th; u8 wrap_s, wrap_t, decal, alpha_tex, depth_write, depth_equal, id, keep_id, tid; } Key;
 static Key cur;
 static int cur_valid;
 
@@ -145,12 +145,19 @@ static C3D_BufInfo edge_buf;
 /* nds_edge_aa: the colours of the target, untiled as the depth, to blend each edge pixel with its farther neighbour
  * (the pixel behind it) as the DS anti-aliasing does: 17/32 of the edge colour */
 static int edge_aa, edge_back_failed;
+/* nds_trans_id: the stencil holds 0x40 | the ID of the translucent pixel drawn there, or 0 */
+static int trans_on;
 static u32 *edge_back;
 static void tex_alias(C3D_Tex *t, void *data);
 
 static void apply(const Key *k) {
     C3D_DepthTest(true, k->depth_equal ? GPU_LEQUAL : GPU_LESS, k->depth_write ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
     if (edge_on) C3D_StencilTest(true, GPU_ALWAYS, k->id, 0xFF, k->keep_id ? 0 : 0xFF); /* keep_id: the ID stays */
+    else if (trans_on) {
+        if (k->tid & 0x40) C3D_StencilTest(true, GPU_NOTEQUAL, k->tid, 0x7F, 0x7F); /* not over its own ID, then marks it */
+        else if (k->tid) C3D_StencilTest(true, GPU_ALWAYS, 0, 0x7F, 0x7F);         /* an opaque pixel clears the mark */
+        else C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
+    }
     C3D_TexEnv *env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
     C3D_Tex *t = k->texels ? tex_get(k->texels, k->tw, k->th) : 0;
@@ -207,10 +214,13 @@ void pica_begin(const PicaFrame *f) {
     edge_on = f->edge && (edge_mark || edge_ov);
     edge_pending = edge_on;
     edge_aa = edge_on && f->edge_aa;
+    trans_on = !edge_on && f->trans_id;
     if (edge_on) {
         for (int i = 0; i < 8; i++) edge_word[i] = __builtin_bswap32(f->edge_color[i]) & 0xFFFFFF00u;
         C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_REPLACE); /* the ID of every drawn pixel (as gx3d.c) */
-    } else
+    } else if (trans_on)
+        C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_REPLACE); /* apply() sets the test of each batch */
+    else
         C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
     /* depth in bits 0..23, stencil (the clear's polygon ID) in bits 24..31 */
     C3D_RenderTargetClear(target, C3D_CLEAR_ALL, __builtin_bswap32(c), (u32)(d * 0xFFFFFF) | (u32)(edge_on ? f->clear_id & 63 : 0) << 24);
@@ -245,6 +255,7 @@ void pica_poly(const PicaPoly *p) {
     k.depth_equal = p->depth_equal;
     k.keep_id = edge_on && p->keep_id;
     k.id = edge_on && !k.keep_id ? p->id & 63 : 0; /* without the edge marking the ID does not split the batches */
+    k.tid = trans_on ? p->tid : 0;
     if (!cur_valid || memcmp(&k, &cur, sizeof k)) {
         /* a new batch: the command buffer must hold it (an overflow stops the console, svcBreak in libctru) */
         u32 size, offset;

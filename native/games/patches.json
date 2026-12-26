@@ -4532,6 +4532,9 @@
    "nds_irq_nest": "0x020a6460",
    "nds_gpu_compose": "1",
    "nds_cull_det": "1",
+   "nds_texmtx_trans": "1",
+   "nds_trans_id": "1",
+   "nds_snd_random": "1",
    "nds_3d_bright": "1"
   },
   "names": {
@@ -5692,7 +5695,8 @@
    "nds_tex_partial": "1",
    "nds_gpu_compose": "1",
    "nds_compose_switch": "1",
-   "nds_gpu_edge": "1",
+   "nds_gpu_edge": "2",
+   "nds_edge_aa": "1",
    "nds_cull_det": "1",
    "nds_blend_paint": "1",
    "nds_engine_split": "1",

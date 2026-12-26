@@ -262,6 +262,24 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - 3DS: each game reads its own arguments, `sdmc:/nds2cia/args_<game code>.txt` (for example `args_IPKE.txt`), so
   several games can sit on one SD card without editing a file between them; `args.txt` is still read when a game has
   no file of its own.
+- Super Mario 64 DS (ASMP): the game no longer stops the console when it pauses its music. Its sound command 2 is
+  PAUSE_SEQ in the launch SDK; the runtime took it for PREPARE_SEQ (with `nds_snd_launch_ids`, this game only), so
+  a pause asked for a sequence at address 1, which the sound code then read. A sequence is now read at its start
+  only when it lies in main memory (all games).
+- Pokemon Black 2 (IREO), 3DS: the outlines of the 3D field are no longer thick and dark. Its field turns the
+  anti-aliasing on with the edge marking, as HeartGold does; `nds_edge_aa` and the edge marking drawn by the GPU
+  (`nds_gpu_edge` 2) now apply to it too. Checked on a New 3DS against an emulator: the same outlines.
+- Super Mario 64 DS (ASMP): Mario's eyes in the menu are drawn again (they were white), with `nds_texmtx_trans`,
+  the texture matrix of Pokemon Black 2 and HeartGold. Princess Peach after the file select is drawn as on the DS:
+  she is translucent (alpha 28) without depth writes, and the back of her crown covered her face while her
+  earrings were hidden. On the DS a translucent pixel is not drawn over a translucent pixel with the same polygon
+  ID, and the translucent polygons are drawn sorted by their lowest, then highest screen row. With `nds_trans_id`
+  (new value, this game only; both 3D renderers; the GPU tests per polygon, so a translucent texture at full
+  polygon alpha neither tests nor marks). Checked on a New 3DS against an emulator.
+- Super Mario 64 DS (ASMP): the sparkle of the title screen sounds as on the DS. Its sequence draws its pitch, volume
+  and rests at random (command 0xA0); the runtime skipped that command, so the same note came back at a fixed
+  pace. With `nds_snd_random` (new value, this game only). The sound is still about 3 to 8 dB louder than in an
+  emulator.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a
