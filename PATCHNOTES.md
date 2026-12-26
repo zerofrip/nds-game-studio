@@ -262,6 +262,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - 3DS: each game reads its own arguments, `sdmc:/nds2cia/args_<game code>.txt` (for example `args_IPKE.txt`), so
   several games can sit on one SD card without editing a file between them; `args.txt` is still read when a game has
   no file of its own.
+- 3DS: leaving a game with the key combination no longer stops the console on an exception screen now and then. The
+  exit waited 0.5 s for the 3D frame being drawn and then closed the GPU service anyway; a render thread still in
+  that frame then sent a command to the closed service (a data abort in gspSubmitGxCommand). The exit now waits up
+  to 2 s and, if the frame is still not done, leaves the GPU service to the end of the process.
 - Super Mario 64 DS (ASMP): the game no longer stops the console when it pauses its music. Its sound command 2 is
   PAUSE_SEQ in the launch SDK; the runtime took it for PREPARE_SEQ (with `nds_snd_launch_ids`, this game only), so
   a pause asked for a sequence at address 1, which the sound code then read. A sequence is now read at its start

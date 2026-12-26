@@ -335,9 +335,8 @@ void os_exit(u32 code) {
      * while exit() closes the services; sound only touches the runtime's memory and the DSP buffers, released by
      * ndspExit before; the render thread's GPU work is ended by pica_exit. */
     if (audio_open) ndspExit();
-    void pica_exit(void);
-    pica_exit(); /* gx3d_pica.c: the render thread uses the GPU */
-    gfxExit();
+    int pica_exit(void);
+    if (pica_exit()) gfxExit(); /* gx3d_pica.c: the render thread uses the GPU; still busy, GSP is left to the end of the process */
     exit((int)code);
 }
 

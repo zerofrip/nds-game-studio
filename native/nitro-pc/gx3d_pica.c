@@ -494,17 +494,20 @@ void pica_finish(unsigned int *out) {
     LightLock_Unlock(&gpu_lock);
 }
 
-/* at exit (os_exit, another thread): waits up to 0.5 s for the render thread's frame to end, then releases citro3d
- * (after a timeout citro3d is left alone, the GPU may still be busy). The lock is kept: a render thread that comes back stays in pica_begin until the process ends. */
-void pica_exit(void) {
-    if (ready != 1) return;
-    for (int i = 0; i < 50; i++) {
+/* at exit (os_exit, another thread): waits up to 2 s for the render thread's frame to end, then releases citro3d.
+ * The lock is kept: a render thread that comes back stays in pica_begin until the process ends. 0 after a timeout:
+ * the render thread is still inside a frame and may submit GPU commands, so GSP must stay open (os_exit skips
+ * gfxExit; a submission after it faulted on the unmapped GSP shared memory and stopped the console). */
+int pica_exit(void) {
+    if (ready != 1) return 1;
+    for (int i = 0; i < 200; i++) {
         if (LightLock_TryLock(&gpu_lock) == 0) {
             C3D_Fini();
-            return;
+            return 1;
         }
         svcSleepThread(10000000);
     }
+    return 0;
 }
 /* ------------------------------------------------------------------ composition on the GPU (nds_gpu_compose, gfx.c) */
 /* The 2D of an engine comes as a 256x256 RGBA texture of which rows 0..191 are used (gfx.c writes only those, the
