@@ -220,6 +220,39 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   that is not rotated and not a bitmap reads a tile row in one load and skips an empty row at once. Checked on the
   console against the old drawing: 20,900,000 lines (2,589,141 with sprites), none different. New Bark Town:
   engine B about 3.3 ms a frame instead of 3.9.
+- Pokemon HeartGold (IPKE), Pokemon Black 2 (IREO), Super Mario 64 DS (ASMP), 3DS and PC: the music no longer sounds
+  doubled, as if it had an echo, and sound effects no longer sound wrong. Every volume difference was played at a
+  tenth of its size (one step of the volume table was 0.01 dB instead of 0.1 dB): the quiet echo tracks the songs
+  carry (New Bark Town: the melody again, 12 ticks later, 18 dB lower) were almost as loud as the melody, notes faded
+  ten times too slowly after their end, and quiet sounds came out loud. With `nds_snd_db` (new value, these three games
+  only) the volumes follow the console, and the mix is brought to the console's level. Checked against an emulator
+  running the real sound driver: the New Bark Town music now matches it (correlation 0.97 instead of 0.79, same level
+  and peaks).
+- Same three games: the music no longer takes the channels of the sound effects. A song reserves its tracks when it
+  is prepared, and the game then tells each track which channels it may use; the runtime only made the tracks when
+  they started, so they could use every channel. With `nds_snd_alloc` (new value, these three games only) the tracks
+  are reserved as on the console.
+- Same three games: the sequencer's timing now follows the console. A track waited one tick too many after every
+  rest and note, so the music ran slightly slow; with `nds_snd_tick` (new value, these three games only) it goes on in
+  the tick its wait ends, and a note's length counts from the next tick.
+- Same three games: notes are at the right pitch. A pitch bend went twice as far as it should, the vibrato was twice
+  as deep and half as fast and ran on from note to note instead of starting with each note after its delay, a pitch
+  sweep stayed on for the whole note instead of sliding back, glides between notes (portamento) were not played, and
+  square-wave notes sounded three octaves too high; a note that had ended kept following later changes of volume,
+  pitch and pan, where the console freezes them. With `nds_snd_pitch` (new value, these three games only) they follow
+  the console. Route 29 against an emulator running the real sound driver: the pitch of every note agrees within
+  0.06 semitones, and the music recorded on the 3DS was checked by ear against a DS playing the same place.
+- Same three games: sound effects that were cut out play again. A note's priority now adds its sound's priority and
+  its track's, a note that has ended gives up its channel to any new sound, and it stops as soon as it can no longer
+  be heard instead of fading on for seconds; square waves and noise only use the channels the console gives them.
+  With `nds_snd_prio` (new value, these three games only).
+- Same three games: Pokemon cries play, at their own pitch, and footsteps sound as on the console. A cry is one note
+  that its sequence must wait for before it ends; the runtime did not wait, so every cry was cut off at once (silent).
+  The pitch, pan, volume, priority and transpose the game gives a sound (each cry and footstep has its own) were
+  dropped or overwrote the sound's own, the game's sound variables never reached the sounds, a weakly locked channel
+  was closed to every sound, and the square-wave and noise channels the game starts itself and the master volume did
+  nothing. With `nds_snd_cmds` (new value, these three games only). Checked with a cry played alone: silent before,
+  0.8 s of sound now.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a

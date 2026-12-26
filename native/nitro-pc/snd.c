@@ -28,8 +28,31 @@ static double ln(double x) {
 #endif
 }
 
+/* nds_snd_db (Pokemon HeartGold, Black 2, SM64DS): one step of the attenuation table is 0.1 dB, as in the firmware's
+ * volumes. Without it a step was 0.01 dB, so every volume difference was a tenth of what it should be: an echo track
+ * at -18 dB played at -1.8 dB, released notes faded ten times too slowly and quiet sounds came out loud */
+extern const u32 nds_snd_db;
+/* nds_snd_pitch (Pokemon HeartGold, Black 2, SM64DS): pitch as the firmware makes it. A bend of 127 is the bend range
+ * (not twice it); the modulation is a sine of depth * range / 2 in 1/64 semitones (pitch), of 60/16384 dB per unit
+ * (volume) or 1/256 per unit (pan), one turn every 512 / speed updates, and it starts with each note after its delay;
+ * a sweep (0xE3) and a portamento (0xC9/0xCE/0xCF) slide from their offset to the note over its length (or over
+ * time^2 * offset / 2048 updates); a square wave takes one of its 8 steps per timer overflow (it was 8 times too high) */
+extern const u32 nds_snd_pitch;
+/* nds_snd_prio (same games): channels as the firmware gives them. A note's priority is its player's plus its track's
+ * (64 unless 0xC6 says otherwise); a released note drops to priority 1, so any new note may take its channel, and it
+ * stops once its whole volume (not only its envelope) is down to -72.3 dB; square waves only go on channels 8-13 and
+ * noise on 14-15 */
+extern const u32 nds_snd_prio;
+/* nds_snd_cmds (same games): the rest of the firmware's commands and defaults. A track waits for its notes unless 0xC7
+ * says otherwise, and a note of length 0 then holds the track until it has finished (a cry is one such note before the
+ * end of its sequence: it was cut at once); the game's track pitch, pan, volume, priority and transpose (cries, footsteps)
+ * are kept apart from the sequence's own; the game's sequence variables reach the sequences; a weak channel lock still
+ * lets a track the game gave its own channels use them; square-wave and noise channels the game starts itself play;
+ * the master volume applies */
+extern const u32 nds_snd_cmds;
+
 static void tables_init(void) {
-    double step = 1.0 / 1.00115794542; /* 10^(-0.1/20) */
+    double step = nds_snd_db ? 1.0 / 1.0115794542 : 1.0 / 1.00115794542; /* nds_snd_db: 10^(-0.1/20) */
     double g = 1.0;
     for (int i = 0; i < 1024; i++) { cb_table[i] = (float)g; g *= step; }
     double p = 1.0, up = 1.00090293;   /* 2^(1/768) */
@@ -81,6 +104,13 @@ typedef struct {
     int vol_raw, shift_raw, pan_raw;
     u32 noise;
     u32 duty;
+    u16 lfo_cnt, lfo_wait;            /* nds_snd_pitch: modulation of this note (phase, delay) */
+    s16 sw_pitch;                     /* nds_snd_pitch: sweep / portamento of this note */
+    u8 sw_auto;
+    s32 sw_len, sw_cnt;
+    s32 f_vol, f_pitch, f_pan;        /* nds_snd_pitch: the track's values, kept from the note's release on */
+    u8 f_mtype, f_mdepth, f_mrange, f_mspeed;
+    u16 f_mdelay;
 } Chan;
 static Chan ch[CHANNELS];
 
@@ -94,7 +124,7 @@ static void chan_gain(Chan *c, float g, int pan) {
 static inline s32 chan_sample(Chan *c) {
     switch (c->kind) {
     case 1: { /* carre */
-        u32 ph = (c->pos >> 13) & 7; /* 8 pas */
+        u32 ph = (c->pos >> (nds_snd_pitch ? 16 : 13)) & 7; /* 8 pas ; nds_snd_pitch : un pas par debordement du minuteur */
         return ph <= c->duty ? 32767 : -32768;
     }
     case 2: { /* bruit */
@@ -200,6 +230,10 @@ typedef struct {
     u16 alloc_mask;
     s32 cond;
     u8 prog_set;
+    u8 prio_rel; /* nds_snd_prio: priority from 0xC6, added to the player's */
+    u8 finish_wait, has_mask; /* nds_snd_cmds: waits for its notes to end; channels given by the game */
+    s8 ext_pan;               /* nds_snd_cmds: the game's pan, pitch (1/64 semitone) */
+    s16 ext_pitch;
 } Track;
 
 typedef struct {
@@ -245,6 +279,16 @@ static u32 fall_rate(u32 v) {
 /* nds_snd_src_check (Pokemon Noir) : une archive ou une onde hors de la memoire principale (adresse non initialisee, 0xAAAA...)
  * n'est pas lue : la console lirait n'importe quoi sans planter, ici la lecture sort de la memoire DS */
 extern const u32 nds_snd_src_check;
+/* nds_snd_tick (Pokemon HeartGold, Black 2, SM64DS): the timing of the firmware's sequencer - a wait that reaches 0
+ * lets the track go on in the same tick, and a note's length counts from the tick after it starts. Without it every
+ * wait took one tick more */
+extern const u32 nds_snd_tick;
+/* nds_snd_alloc (Pokemon HeartGold, Black 2, SM64DS): the firmware reserves the tracks a sequence lists in its first
+ * command (0xFE) when the sequence is prepared, so the game's per-track settings (allowed channels, mute) reach them
+ * before they start, and 0x93 only gives a reserved track its start (nothing for a track not reserved). Without it the
+ * tracks opened by 0x93 could use every channel: the music took the sound effects' channels, and its low-priority echo
+ * tracks, which the console drops when the music's channels are full, played as loud copies of the melody */
+extern const u32 nds_snd_alloc;
 static int snd_bad(u32 a) { return nds_snd_src_check && (a < 0x02000000u || a >= 0x03000000u); }
 
 static const u8 *arc_wave(const u8 *bank, u32 arc_slot, u32 wave) {
@@ -294,17 +338,43 @@ static int find_tone(const u8 *bank, u32 prog, u32 key, Tone *t) {
     return 1;
 }
 
-static Chan *chan_alloc(Track *tr, int prio) {
-    u32 mask = tr->alloc_mask;
+static Chan *chan_alloc(Track *tr, int prio, u32 kind_mask) {
+    u32 mask = tr->alloc_mask & kind_mask;
     Chan *best = 0;
     for (int i = CHANNELS - 1; i >= 0; i--) {
-        if (!(mask & (1u << i)) || ch[i].locked) continue;
+        if (!(mask & (1u << i)) || (ch[i].locked & 1) || ((ch[i].locked & 2) && !tr->has_mask)) continue;
         Chan *c = &ch[i];
         if (!c->active) return c;
         if (!best || c->prio < best->prio || (c->prio == best->prio && c->env < best->env)) best = c;
     }
     if (best && best->prio <= prio) return best;
     return 0;
+}
+
+/* nds_snd_pitch: sine over 128 steps, -127..127 */
+static s32 sin_idx(u32 i) {
+    static s8 tab[33];
+    if (!tab[32]) {
+        double x = 0;
+        for (int k = 0; k <= 32; k++) { /* sine of k/128 of a turn, by its series */
+            x = 3.14159265358979 * k / 64;
+            double v = x - x * x * x / 6 + x * x * x * x * x / 120 - x * x * x * x * x * x * x / 5040 + x * x * x * x * x * x * x * x * x / 362880;
+            tab[k] = (s8)(v * 127 + 0.5);
+        }
+    }
+    i &= 127;
+    if (i < 32) return tab[i];
+    if (i < 64) return tab[64 - i];
+    if (i < 96) return -tab[i - 64];
+    return -tab[128 - i];
+}
+
+/* nds_snd_prio: the whole volume of a channel, in 0.1 dB (without modulation) */
+static int chan_level(Chan *c) {
+    Player *pl = &players[c->player];
+    Track *tr = &tracks[c->track];
+    if (nds_snd_pitch) return vel_table[c->velocity] + c->f_vol + tr->fader + pl->fader + c->env / 128;
+    return vel_table[c->velocity] + vel_table[tr->vol] + vel_table[tr->expr] + vel_table[pl->master_vol] + tr->fader + pl->fader + c->env / 128;
 }
 
 static void chan_update_voice(Chan *c) {
@@ -321,10 +391,44 @@ static void chan_update_voice(Chan *c) {
         mod = tri * tr->mod_depth * tr->mod_range / 64;
     }
     int pitch = tr->pitch_bend * tr->bend_range + (tr->mod_type == 0 ? mod : 0) + tr->sweep;
+    int pan = (int)tr->pan_user + (tr->mod_type == 2 ? mod / 64 : 0) + c->pan_raw;
+    if (nds_snd_pitch) {
+        if (!c->releasing) { /* a released note keeps the track's volume, pitch, pan and modulation of its release */
+            c->f_vol = vel_table[tr->vol] + vel_table[tr->expr] + vel_table[pl->master_vol];
+            c->f_pitch = (tr->pitch_bend * (tr->bend_range << 6)) >> 7;
+            c->f_pan = tr->pan_user;
+            if (nds_snd_cmds) { c->f_pitch += tr->ext_pitch; c->f_pan += tr->ext_pan; }
+            c->f_mtype = tr->mod_type; c->f_mdepth = tr->mod_depth; c->f_mrange = tr->mod_range;
+            c->f_mspeed = tr->mod_speed; c->f_mdelay = tr->mod_delay;
+        }
+        level = vel_table[c->velocity] + c->f_vol + tr->fader + pl->fader + c->env / 128;
+        pitch = c->f_pitch;
+        if (c->sw_pitch && c->sw_cnt < c->sw_len) pitch += (s32)((s64)c->sw_pitch * (c->sw_len - c->sw_cnt) / c->sw_len);
+        pan = c->f_pan + c->pan_raw;
+        s32 lfo = 0;
+        if (c->f_mdepth && c->lfo_wait >= c->f_mdelay) lfo = c->f_mrange * c->f_mdepth * sin_idx(c->lfo_cnt >> 8);
+        if (c->f_mtype == 0) pitch += (lfo * 64) >> 14;
+        else if (c->f_mtype == 1) { if (level > -32768) level += (lfo * 60) >> 14; }
+        else if (c->f_mtype == 2) pan += (lfo * 64) >> 14;
+    } else if (tr->mod_type == 1) level += mod / 64;
     float ratio = pitch_ratio(pitch);
     c->step = (float)(16756991.0 / (double)c->base_timer) * ratio / RATE;
-    int pan = (int)tr->pan_user + (tr->mod_type == 2 ? mod / 64 : 0) + c->pan_raw;
-    chan_gain(c, gain(level + (tr->mod_type == 1 ? mod / 64 : 0)), pan);
+    chan_gain(c, gain(level), pan);
+}
+
+/* nds_snd_pitch: the slide of a new note, from the sweep and portamento offset to 0 */
+static void chan_sweep_start(Chan *c, Track *tr, int k, s32 length) {
+    s32 sp = tr->sweep + (tr->port_on ? ((int)tr->port_key - k) * 64 : 0);
+    c->sw_pitch = (s16)sp;
+    if (!tr->port_time) {
+        c->sw_len = length > 0 ? length : -1;
+        c->sw_auto = 0;
+    } else {
+        s32 d = c->sw_pitch < 0 ? -c->sw_pitch : c->sw_pitch;
+        c->sw_len = (tr->port_time * tr->port_time * d) >> 11;
+        c->sw_auto = 1;
+    }
+    c->sw_cnt = 0;
 }
 
 static void note_on(Player *pl, Track *tr, u32 key, u32 vel, s32 length) {
@@ -339,11 +443,20 @@ static void note_on(Player *pl, Track *tr, u32 key, u32 vel, s32 length) {
             if (c->active && c->seq && c->player == tr->player && c->track == tr->index && !c->releasing) {
                 c->velocity = (u8)vel;
                 c->note = (u8)k;
+                if (nds_snd_pitch) chan_sweep_start(c, tr, k, length);
                 return;
             }
         }
     }
-    Chan *c = chan_alloc(tr, tr->prio);
+    int prio = tr->prio;
+    u32 kind_mask = 0xFFFF;
+    if (nds_snd_prio) {
+        prio = pl->prio + tr->prio_rel;
+        if (prio > 255) prio = 255;
+        if (t.kind == 2) kind_mask = 0x3F00;
+        else if (t.kind == 3) kind_mask = 0xC000;
+    }
+    Chan *c = chan_alloc(tr, prio, kind_mask);
     if (!c) return;
     int fine = (k - t.note) * 64;
     float r = pitch_ratio(fine);
@@ -370,9 +483,9 @@ static void note_on(Player *pl, Track *tr, u32 key, u32 vel, s32 length) {
     c->track = tr->index;
     c->note = (u8)k;
     c->velocity = (u8)vel;
-    c->prio = tr->prio;
+    c->prio = (u8)prio;
     c->pos_frac = 0;
-    c->ticks = length;
+    c->ticks = nds_snd_tick && length <= 0 ? -1 : length; /* nds_snd_tick: a length of 0 holds the note */
     c->releasing = 0;
     c->env = -92544;
     c->phase = 0;
@@ -384,6 +497,7 @@ static void note_on(Player *pl, Track *tr, u32 key, u32 vel, s32 length) {
     }
     c->release = (u16)fall_rate(tr->release != 0xFF ? tr->release : t.release);
     c->pan_raw = t.pan;
+    if (nds_snd_pitch) { c->lfo_cnt = 0; c->lfo_wait = 0; chan_sweep_start(c, tr, k, length); }
     chan_update_voice(c);
 }
 
@@ -391,7 +505,10 @@ static void track_stop(Track *tr) {
     tr->active = 0;
     for (int i = 0; i < CHANNELS; i++) {
         Chan *c = &ch[i];
-        if (c->active && c->seq && c->player == tr->player && c->track == tr->index) c->releasing = 1;
+        if (c->active && c->seq && c->player == tr->player && c->track == tr->index) {
+            c->releasing = 1;
+            if (nds_snd_prio) c->prio = 1;
+        }
     }
 }
 
@@ -410,17 +527,25 @@ static void track_init(Track *tr, Player *pl, int index_in_player, const u8 *pc)
     tr->attack = tr->decay = tr->sustain = tr->release = 0xFF;
     tr->mod_range = 1;
     tr->mod_speed = 16;
+    tr->prio_rel = 64;
+    tr->port_key = 60;
+    if (nds_snd_cmds) tr->poly_mono = 1; /* the firmware's default: a note's length is the track's wait */
     tr->alloc_mask = 0xFFFF;
     (void)index_in_player;
 }
 
 static void track_tick(Player *pl, Track *tr) {
+    if (tr->finish_wait) { /* nds_snd_cmds: a note of length 0 holds the track until it has ended */
+        for (int i = 0; i < CHANNELS; i++)
+            if (ch[i].active && ch[i].seq && ch[i].player == tr->player && ch[i].track == tr->index) return;
+        tr->finish_wait = 0;
+    }
     if (tr->wait > 0) {
         tr->wait--;
-        return;
+        if (!nds_snd_tick || tr->wait > 0) return;
     }
     int guard = 4096;
-    while (tr->active && tr->wait <= 0 && guard-- > 0) {
+    while (tr->active && tr->wait <= 0 && !tr->finish_wait && guard-- > 0) {
         const u8 *pc = tr->pc;
         u32 op = *pc++;
         int cond_ok = 1;
@@ -430,7 +555,14 @@ static void track_tick(Player *pl, Track *tr) {
             s32 dur = varlen(&pc);
             tr->pc = pc;
             if (cond_ok && !tr->mute) note_on(pl, tr, op, vel, dur);
-            if (tr->poly_mono) tr->wait = dur;
+            if (cond_ok && nds_snd_pitch) { /* the next portamento starts from this note */
+                int k = (int)op + tr->transpose;
+                tr->port_key = (u8)(k < 0 ? 0 : k > 127 ? 127 : k);
+            }
+            if (tr->poly_mono) {
+                tr->wait = dur;
+                if (nds_snd_cmds && dur == 0) tr->finish_wait = 1;
+            }
             continue;
         }
         s32 val16 = 0;
@@ -445,7 +577,20 @@ static void track_tick(Player *pl, Track *tr) {
             u32 n = pc[0];
             u32 off = pc[1] | (pc[2] << 8) | (pc[3] << 16);
             pc += 4;
-            if (cond_ok && n < 16) {
+            if (cond_ok && n < 16 && nds_snd_alloc) {
+                Track *o = pl->tracks[n] != 0xFF ? &tracks[pl->tracks[n]] : 0;
+                if (o && o != tr && o->active && o->player == tr->player) {
+                    for (int i = 0; i < CHANNELS; i++) {
+                        Chan *c = &ch[i];
+                        if (c->active && c->seq && c->player == o->player && c->track == o->index) {
+                            c->releasing = 1;
+                            if (nds_snd_prio) c->prio = 1;
+                        }
+                    }
+                    o->base = tr->base;
+                    o->pc = tr->base + off;
+                }
+            } else if (cond_ok && n < 16) {
                 for (int i = 0; i < TRACKS; i++) {
                     if (!tracks[i].active) {
                         track_init(&tracks[i], pl, n, tr->base + off);
@@ -475,7 +620,7 @@ static void track_tick(Player *pl, Track *tr) {
         case 0xC3: if (cond_ok) tr->transpose = (s8)pc[0]; pc++; break;
         case 0xC4: if (cond_ok) tr->pitch_bend = (s8)pc[0]; pc++; break;
         case 0xC5: if (cond_ok) tr->bend_range = pc[0]; pc++; break;
-        case 0xC6: if (cond_ok) tr->prio = pc[0]; pc++; break;
+        case 0xC6: if (cond_ok) { tr->prio = pc[0]; tr->prio_rel = pc[0]; } pc++; break;
         case 0xC7: if (cond_ok) tr->poly_mono = pc[0]; pc++; break;
         case 0xC8: if (cond_ok) tr->tie = pc[0]; pc++; break;
         case 0xC9: if (cond_ok) { tr->port_key = pc[0]; tr->port_on = 1; } pc++; break;
@@ -594,6 +739,23 @@ static void player_start(Player *pl, const u8 *base, u32 off, const u8 *bank) {
             break;
         }
     }
+    if (nds_snd_cmds) /* the firmware starts a sequence with its own variables at -1 */
+        for (u32 n = 0; n < 16; n++) { s16 *v = var_ptr(pl, n, 0); if (v) *v = -1; }
+    if (nds_snd_alloc && base[off] == 0xFE) { /* reserved tracks: their start comes with 0x93 */
+        u32 mask = base[off + 1] | (u32)base[off + 2] << 8;
+        for (int t = 1; t < 16; t++) {
+            if (!(mask & (1u << t))) continue;
+            for (int i = 0; i < TRACKS; i++) {
+                if (!tracks[i].active) {
+                    tracks[i].index = (u8)i;
+                    track_init(&tracks[i], pl, t, 0);
+                    tracks[i].base = base;
+                    pl->tracks[t] = (u8)i;
+                    break;
+                }
+            }
+        }
+    }
     volatile u32 *sh = snd_shared();
     if (sh) sh[1] |= 1u << (pl - players);
 }
@@ -606,11 +768,21 @@ static void seq_update(void) {
         pl->tempo_acc += add;
         while (pl->tempo_acc >= 240) {
             pl->tempo_acc -= 240;
+            if (nds_snd_tick) /* the lengths count down before the tracks play this tick (the notes started now keep theirs) */
+                for (int i = 0; i < CHANNELS; i++) {
+                    Chan *c = &ch[i];
+                    if (c->active && c->seq && c->player == p && !c->releasing && c->ticks > 0) c->ticks--;
+                }
+            if (nds_snd_pitch) /* a sweep without portamento time slides over the note's length, one tick at a time */
+                for (int i = 0; i < CHANNELS; i++) {
+                    Chan *c = &ch[i];
+                    if (c->active && c->seq && c->player == p && !c->sw_auto && c->sw_cnt < c->sw_len) c->sw_cnt++;
+                }
             int any = 0;
             for (int t = 0; t < 16; t++) {
                 if (pl->tracks[t] == 0xFF) continue;
                 Track *tr = &tracks[pl->tracks[t]];
-                if (!tr->active) continue;
+                if (!tr->active || !tr->pc) continue; /* nds_snd_alloc: a reserved track waits for its 0x93 */
                 track_tick(pl, tr);
                 if (tr->active) any = 1;
             }
@@ -621,9 +793,11 @@ static void seq_update(void) {
             /* notes de duree limitee */
             for (int i = 0; i < CHANNELS; i++) {
                 Chan *c = &ch[i];
-                if (c->active && c->seq && c->player == p && !c->releasing && c->ticks > 0) {
-                    if (--c->ticks == 0) c->releasing = 1;
-                }
+                if (!c->active || !c->seq || c->player != p || c->releasing) continue;
+                if (nds_snd_tick) {
+                    if (c->ticks == 0) c->releasing = 1;
+                } else if (c->ticks > 0 && --c->ticks == 0) c->releasing = 1;
+                if (nds_snd_prio && c->releasing) c->prio = 1;
             }
         }
         /* modulation */
@@ -643,6 +817,7 @@ static void seq_update(void) {
         if (c->releasing) {
             c->env -= c->release;
             if (c->env <= -92544) { c->active = 0; continue; }
+            if (nds_snd_prio && c->player < PLAYERS && chan_level(c) <= -723) { c->active = 0; continue; }
         } else if (c->phase == 0) {
             c->env = (s32)(((s64)c->env * c->attack) >> 8);
             if (c->env >= -128) { c->env = 0; c->phase = 1; }
@@ -651,6 +826,14 @@ static void seq_update(void) {
             if (c->env <= c->sustain) { c->env = c->sustain; c->phase = 2; }
         }
         chan_update_voice(c);
+        if (nds_snd_pitch && c->player < PLAYERS) { /* the modulation and the timed slide move on after each update */
+            if (c->lfo_wait < c->f_mdelay) c->lfo_wait++;
+            else {
+                u32 n = (u32)c->lfo_cnt + ((u32)c->f_mspeed << 6);
+                c->lfo_cnt = (u16)((n & 0xFF) | (((n >> 8) & 127) << 8));
+            }
+            if (c->sw_auto && c->sw_pitch && c->sw_cnt < c->sw_len) c->sw_cnt++;
+        }
     }
 }
 
@@ -677,6 +860,7 @@ static void alarms_step(void) {
 
 /* ------------------------------------------------------------------ commandes */
 static int pending_start[CHANNELS];
+static float hw_master = 1.0f; /* nds_snd_cmds: the master volume the game sets (127 = 1) */
 
 void snd_command(u32 id, u32 *arg) {
     lock();
@@ -698,6 +882,7 @@ void snd_command(u32 id, u32 *arg) {
         if (arg[1] == 6) pl->fader = (s16)arg[2];
         else if (arg[1] == 0x1A) pl->tempo_ratio = (u16)arg[2];
         else if (arg[1] == 4) pl->prio = (u8)arg[2];
+        else if (arg[1] == 5 && nds_snd_cmds) pl->master_vol = (u8)arg[2] & 127;
         break;
     }
     case 7: { /* parametre de piste */
@@ -707,6 +892,15 @@ void snd_command(u32 id, u32 *arg) {
             if (!(arg[1] & (1u << t)) || players[p].tracks[t] == 0xFF) continue;
             Track *tr = &tracks[players[p].tracks[t]];
             if (arg[2] == 0xA) tr->fader = (s16)arg[3];
+            else if (nds_snd_cmds) { /* offsets in the firmware's track */
+                if (arg[2] == 9) tr->ext_pan = (s8)arg[3];
+                else if (arg[2] == 0xC) tr->ext_pitch = (s16)arg[3];
+                else if (arg[2] == 4) tr->vol = (u8)arg[3] & 127;
+                else if (arg[2] == 5) tr->expr = (u8)arg[3] & 127;
+                else if (arg[2] == 8) tr->pan_user = (s8)arg[3];
+                else if (arg[2] == 0x12) tr->prio_rel = (u8)arg[3];
+                else if (arg[2] == 0x13) tr->transpose = (s8)arg[3];
+            }
             else if (arg[2] == 9) tr->pan_user = (s8)arg[3];
         }
         break;
@@ -722,7 +916,10 @@ void snd_command(u32 id, u32 *arg) {
         u32 p = arg[0];
         if (p >= PLAYERS) break;
         for (int t = 0; t < 16; t++)
-            if ((arg[1] & (1u << t)) && players[p].tracks[t] != 0xFF) tracks[players[p].tracks[t]].alloc_mask = (u16)arg[2];
+            if ((arg[1] & (1u << t)) && players[p].tracks[t] != 0xFF) {
+                tracks[players[p].tracks[t]].alloc_mask = (u16)arg[2];
+                if (nds_snd_cmds) tracks[players[p].tracks[t]].has_mask = 1;
+            }
         break;
     }
     case 12: { /* START_TIMER */
@@ -793,8 +990,36 @@ void snd_command(u32 id, u32 *arg) {
             if (!ch[i].seq) chan_gain(&ch[i], (float)ch[i].vol_raw / 127.0f / (float)(1 << ch[i].shift_raw), ch[i].pan_raw);
         }
         break;
-    case 26: for (int i = 0; i < CHANNELS; i++) if (arg[0] & (1u << i)) { ch[i].locked = 1; if (ch[i].seq) ch[i].active = 0; } break;
-    case 27: for (int i = 0; i < CHANNELS; i++) if (arg[0] & (1u << i)) ch[i].locked = 0; break;
+    case 26: /* nds_snd_cmds: kind bit 0 = weak lock (a track with its own channels may still use the channel) */
+        for (int i = 0; i < CHANNELS; i++)
+            if (arg[0] & (1u << i)) { ch[i].locked |= nds_snd_cmds && (arg[1] & 1) ? 2 : 1; if (ch[i].seq) ch[i].active = 0; }
+        break;
+    case 27:
+        for (int i = 0; i < CHANNELS; i++)
+            if (arg[0] & (1u << i)) ch[i].locked &= nds_snd_cmds ? ~((arg[1] & 1) ? 2 : 1) : 0;
+        break;
+    case 10: /* nds_snd_cmds: a sequence variable of one player */
+        if (nds_snd_cmds && arg[0] < PLAYERS && arg[1] < 16) { s16 *v = var_ptr(&players[arg[0]], arg[1], 0); if (v) *v = (s16)arg[2]; }
+        break;
+    case 11: /* nds_snd_cmds: a variable shared by all players */
+        if (nds_snd_cmds && arg[0] < 16) { s16 *v = var_ptr(&players[0], arg[0] + 16, 0); if (v) *v = (s16)arg[1]; }
+        break;
+    case 15: case 16: { /* nds_snd_cmds: square wave / noise channel set up by the game */
+        u32 n = arg[0] & 0xFFFF;
+        if (!nds_snd_cmds || n >= CHANNELS) break;
+        Chan *c = &ch[n];
+        static const u8 sh_tab[4] = {0, 1, 2, 4};
+        u32 timer = (arg[2] >> 8) & 0xFFFF;
+        c->active = 1; c->kind = id == 15 ? 1 : 2; c->duty = arg[3]; c->pos = 0; c->pos_frac = 0; c->noise = 0x7FFF; c->loop = 1;
+        c->seq = 0; c->player = 0xFF; c->started = 0; c->releasing = 0;
+        pending_start[n] = 1;
+        c->base_timer = timer ? timer : 1;
+        c->step = (float)(16756991.0 / c->base_timer) / RATE;
+        c->vol_raw = arg[1] & 127; c->shift_raw = sh_tab[(arg[1] >> 8) & 3]; c->pan_raw = arg[2] & 127;
+        chan_gain(c, (float)c->vol_raw / 127.0f / (float)(1 << c->shift_raw), c->pan_raw);
+        break;
+    }
+    case 23: if (nds_snd_cmds) hw_master = (float)(arg[0] & 127) / 127.0f; break; /* nds_snd_cmds: master volume */
     default: break;
     }
     unlock();
@@ -826,6 +1051,10 @@ static void mix(s16 *out, u32 frames) {
     mix_ds(out, frames);
     if (nds_cb.audio) nds_mods_audio(out, frames);
 }
+
+/* nds_snd_db: with the right attenuation the mix is quieter; 2.8 brings it to the level of the firmware's own mix
+ * (measured on the New Bark Town music against an emulator running the real ARM7 driver, same peaks) */
+static float mix_level = 1.0f;
 
 static void mix_ds(s16 *out, u32 frames) {
     static u32 until_update;
@@ -864,8 +1093,8 @@ static void mix_ds(s16 *out, u32 frames) {
             l += sample * c->gain_l;
             r += sample * c->gain_r;
         }
-        l *= master;
-        r *= master;
+        l *= master * mix_level * hw_master;
+        r *= master * mix_level * hw_master;
         if (l > 32767) l = 32767;
         if (l < -32768) l = -32768;
         if (r > 32767) r = 32767;
@@ -927,6 +1156,7 @@ void snd_fixed_frame(void) {
 
 void snd_start_output(void) {
     tables_init();
+    if (nds_snd_db) mix_level = 2.8f;
     for (int p = 0; p < PLAYERS; p++)
         for (int t = 0; t < 16; t++) players[p].tracks[t] = 0xFF;
     for (int t = 0; t < TRACKS; t++) tracks[t].index = (u8)t;

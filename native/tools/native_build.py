@@ -269,7 +269,7 @@ def game_patches(code):
 
 
 # Toujours definies : les autres jeux gardent 0, et le runtime sait que la fonction n'existe pas pour eux
-PATCH_VALUES = ["nds_net_screens", "nds_net_menu_screen", "nds_old_sdk", "nds_stack_margin", "nds_stack_reuse", "nds_long_args", "nds_snd_new_ids", "nds_card_bus", "nds_dma_edge", "nds_nvram", "nds_twl_shared", "nds_gxfifo_irq", "nds_tp_validity", "nds_snd_old_ids", "nds_snd_launch_ids", "nds_capture_3d", "nds_vblank_count", "nds_irq_mode", "nds_snd_src_check", "nds_irq_nest", "nds_gpu_compose", "nds_cull_det", "nds_3d_bright", "nds_capture_blend", "nds_vblank_line", "nds_tex_partial", "nds_compose_switch", "nds_gpu_edge", "nds_thread_stack", "nds_blend_paint", "nds_engine_split", "nds_texmtx_trans", "nds_semi_paint", "nds_bg_fast", "nds_paint_skip", "nds_layer16", "nds_obj_fast"]
+PATCH_VALUES = ["nds_net_screens", "nds_net_menu_screen", "nds_old_sdk", "nds_stack_margin", "nds_stack_reuse", "nds_long_args", "nds_snd_new_ids", "nds_card_bus", "nds_dma_edge", "nds_nvram", "nds_twl_shared", "nds_gxfifo_irq", "nds_tp_validity", "nds_snd_old_ids", "nds_snd_launch_ids", "nds_capture_3d", "nds_vblank_count", "nds_irq_mode", "nds_snd_src_check", "nds_irq_nest", "nds_gpu_compose", "nds_cull_det", "nds_3d_bright", "nds_capture_blend", "nds_vblank_line", "nds_tex_partial", "nds_compose_switch", "nds_gpu_edge", "nds_thread_stack", "nds_blend_paint", "nds_engine_split", "nds_texmtx_trans", "nds_semi_paint", "nds_bg_fast", "nds_paint_skip", "nds_layer16", "nds_obj_fast", "nds_snd_tick", "nds_snd_alloc", "nds_snd_db", "nds_snd_pitch", "nds_snd_prio", "nds_snd_cmds"]
 
 
 def has_asm(text):
