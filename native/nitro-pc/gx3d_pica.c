@@ -39,7 +39,7 @@ static int texc_full, tex_dirty;
 static u8 morton[64];
 
 /* the state that a batch of triangles shares */
-typedef struct { const unsigned int *texels; u16 tw, th; u8 wrap_s, wrap_t, decal, alpha_tex, depth_write, depth_equal, id; } Key;
+typedef struct { const unsigned int *texels; u16 tw, th; u8 wrap_s, wrap_t, decal, alpha_tex, depth_write, depth_equal, id, keep_id; } Key;
 static Key cur;
 static int cur_valid;
 
@@ -142,11 +142,15 @@ static int edge_nlist;   /* > EDGE_LIST: too many, the whole of edge_ov is clear
 static C3D_Tex edge_tex;
 static GVtx *edge_quad;
 static C3D_BufInfo edge_buf;
+/* nds_edge_aa: the colours of the target, untiled as the depth, to blend each edge pixel with its farther neighbour
+ * (the pixel behind it) as the DS anti-aliasing does: 17/32 of the edge colour */
+static int edge_aa, edge_back_failed;
+static u32 *edge_back;
 static void tex_alias(C3D_Tex *t, void *data);
 
 static void apply(const Key *k) {
     C3D_DepthTest(true, k->depth_equal ? GPU_LEQUAL : GPU_LESS, k->depth_write ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
-    if (edge_on) C3D_StencilTest(true, GPU_ALWAYS, k->id, 0xFF, 0xFF);
+    if (edge_on) C3D_StencilTest(true, GPU_ALWAYS, k->id, 0xFF, k->keep_id ? 0 : 0xFF); /* keep_id: the ID stays */
     C3D_TexEnv *env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
     C3D_Tex *t = k->texels ? tex_get(k->texels, k->tw, k->th) : 0;
@@ -202,6 +206,7 @@ void pica_begin(const PicaFrame *f) {
     float d = f->clear_depth < 0 ? 0 : f->clear_depth > 1 ? 1 : f->clear_depth;
     edge_on = f->edge && (edge_mark || edge_ov);
     edge_pending = edge_on;
+    edge_aa = edge_on && f->edge_aa;
     if (edge_on) {
         for (int i = 0; i < 8; i++) edge_word[i] = __builtin_bswap32(f->edge_color[i]) & 0xFFFFFF00u;
         C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_REPLACE); /* the ID of every drawn pixel (as gx3d.c) */
@@ -238,7 +243,8 @@ void pica_poly(const PicaPoly *p) {
     }
     k.depth_write = p->depth_write;
     k.depth_equal = p->depth_equal;
-    k.id = edge_on ? p->id & 63 : 0; /* without the edge marking the ID does not split the batches */
+    k.keep_id = edge_on && p->keep_id;
+    k.id = edge_on && !k.keep_id ? p->id & 63 : 0; /* without the edge marking the ID does not split the batches */
     if (!cur_valid || memcmp(&k, &cur, sizeof k)) {
         /* a new batch: the command buffer must hold it (an overflow stops the console, svcBreak in libctru) */
         u32 size, offset;
@@ -388,8 +394,20 @@ static void edge_pass_gpu(void) {
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) |
                                 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    int aa = edge_aa && !edge_back_failed;
+    if (aa && !edge_back && !(edge_back = linearAlloc(W * H * 4))) {
+        edge_back_failed = 1;
+        aa = 0;
+        nds_log("3D: no memory for the edge blending, plain edges");
+    }
+    if (aa)
+        C3D_SyncDisplayTransfer((u32 *)target->frameBuf.colorBuf, GX_BUFFER_DIM(W, H), edge_back, GX_BUFFER_DIM(W, H),
+                                GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                                    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+                                    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
     queue_wait();
     svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)readback, W * H * 4);
+    if (aa) svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE, (u32)edge_back, W * H * 4);
     if (edge_nlist > EDGE_LIST) memset(edge_ov, 0, W * H * 4);
     else
         for (int i = 0; i < edge_nlist; i++) edge_ov[edge_list[i]] = 0;
@@ -401,10 +419,23 @@ static void edge_pass_gpu(void) {
             u32 d = row[x], n0 = row[x - 1], n1 = row[x + 1], n2 = above[x], n3 = below[x];
             if (!(((n0 ^ d) | (n1 ^ d) | (n2 ^ d) | (n3 ^ d)) >> 24)) continue;
             u32 id = d >> 24, z = d & 0xFFFFFF;
-            if (((n0 >> 24) != id && z < (n0 & 0xFFFFFF)) || ((n1 >> 24) != id && z < (n1 & 0xFFFFFF)) ||
-                ((n2 >> 24) != id && z < (n2 & 0xFFFFFF)) || ((n3 >> 24) != id && z < (n3 & 0xFFFFFF))) {
-                u32 at = r + edge_col[x];
-                edge_ov[at] = edge_word[(id & 63) >> 3] | 0xFF;
+            /* the farther neighbour that makes the edge: left, right, above, below */
+            int k = (n0 >> 24) != id && z < (n0 & 0xFFFFFF)   ? -1
+                    : (n1 >> 24) != id && z < (n1 & 0xFFFFFF) ? 1
+                    : (n2 >> 24) != id && z < (n2 & 0xFFFFFF) ? -W
+                    : (n3 >> 24) != id && z < (n3 & 0xFFFFFF) ? W
+                                                              : 0;
+            if (k) {
+                u32 at = r + edge_col[x], e = edge_word[(id & 63) >> 3];
+                if (aa) {
+                    u32 b = edge_back[y * W + x + k]; /* bytes A, B, G, R; a clear pixel (alpha 0) leaves the edge colour */
+                    if (b & 0xFF) {
+                        u32 m = 0;
+                        for (int s = 8; s < 32; s += 8) m |= ((((e >> s) & 255) * 17 + ((b >> s) & 255) * 15) >> 5) << s;
+                        e = m;
+                    }
+                }
+                edge_ov[at] = e | 0xFF;
                 if (n < EDGE_LIST) edge_list[n] = at;
                 n++;
             }

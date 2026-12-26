@@ -5369,6 +5369,8 @@
    "nds_snd_pitch": "1",
    "nds_snd_prio": "1",
    "nds_snd_cmds": "1",
+   "nds_edge_opaque": "1",
+   "nds_edge_aa": "1",
    "nds_gpu_compose": "1",
    "nds_tex_partial": "1",
    "nds_engine_split": "1",

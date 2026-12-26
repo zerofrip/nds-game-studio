@@ -253,6 +253,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   was closed to every sound, and the square-wave and noise channels the game starts itself and the master volume did
   nothing. With `nds_snd_cmds` (new value, these three games only). Checked with a cry played alone: silent before,
   0.8 s of sound now.
+- Pokemon HeartGold (IPKE), 3DS: the wind blowing through New Bark Town is white again instead of black, and the
+  outlines of the 3D field are no longer drawn thick and dark. A translucent polygon such as a wind streak took part in
+  the edge marking, so it was painted in the edge colour; on the DS it leaves the polygon under it in charge. With
+  `nds_edge_opaque` (new value, this game only). With the anti-aliasing on, the DS blends each outline pixel about half
+  and half with what lies behind it; the runtime drew it in the full edge colour. With `nds_edge_aa` (new value, this
+  game only; 3D drawn by the GPU), checked against an emulator: across the roof of a house it gives the same colour.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a

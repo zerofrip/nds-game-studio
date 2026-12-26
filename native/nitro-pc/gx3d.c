@@ -816,6 +816,9 @@ static inline s32 wrap_coord(s32 c, s32 size, int repeat, int flip) {
 static u32 *color_buf;
 static float *z_buf;
 static u8 *id_buf;
+/* per game (games/patches.json): a translucent polygon leaves the polygon ID under it, as on the DS, so the edge
+ * marking only follows the opaque polygons (Pokemon HeartGold: the wind of New Bark Town was drawn in the edge colour) */
+extern const u32 nds_edge_opaque;
 
 typedef struct { float sx, sy, iw, zw, rw, gw, bw, sw, tw; } SV;
 typedef struct { SV sv[10]; const u32 *texels; s32 tex_w, tex_h; u8 rep_s, rep_t, flip_s, flip_t, alpha_tex; } Prep;
@@ -882,6 +885,7 @@ static void draw_poly(const Poly *p, const Prep *q, const Raster *ra, int y0, in
     int highlight = (disp >> 1) & 1;
     u32 aref = st->aref * 255 / 31;
     int update_depth = !p->translucent || ((attr >> 11) & 1);
+    int keep_id = nds_edge_opaque && p->translucent;
     int depth_equal = (attr >> 14) & 1;
     int wmode = st->flags & 2;
     int smooth = ra->k > 1;
@@ -1018,7 +1022,7 @@ static void draw_poly(const Poly *p, const Prep *q, const Raster *ra, int y0, in
             }
             colors[x] = (u32)cr | ((u32)cg << 8) | ((u32)cb << 16) | (a << 24);
             if (update_depth) depths[x] = z;
-            ids[x] = pid;
+            if (!keep_id) ids[x] = pid;
         }
     }
 }
@@ -1181,6 +1185,9 @@ static int gpu_render(const Raster *ra) {
     f.edge = nds_gpu_edge && (st->disp3d & 0x20);
     f.clear_id = (c >> 24) & 63;
     for (int i = 0; i < 8; i++) f.edge_color[i] = edge8[i];
+    /* nds_edge_aa (Pokemon HeartGold): with the anti-aliasing, the DS blends an edge pixel with the pixel behind it */
+    extern const u32 nds_edge_aa;
+    f.edge_aa = f.edge && nds_edge_aa && (st->disp3d & 0x10);
     pica_begin(&f);
     int highlight = (st->disp3d >> 1) & 1;
     for (int pass = 0; pass < 2; pass++) {
@@ -1229,6 +1236,7 @@ static int gpu_render(const Raster *ra) {
             q.depth_write = !p->translucent || ((attr >> 11) & 1);
             q.depth_equal = (attr >> 14) & 1;
             q.id = (attr >> 24) & 63;
+            q.keep_id = nds_edge_opaque && p->translucent;
             pica_poly(&q);
         }
     }

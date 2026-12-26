@@ -16,6 +16,7 @@ typedef struct {
     unsigned char alpha_tex;         /* A3I5 / A5I3: the texture alpha is kept in decal mode */
     unsigned char depth_write, depth_equal;
     unsigned char id;                /* polygon ID (attr bits 24..29), kept for the edge marking */
+    unsigned char keep_id;           /* nds_edge_opaque: a translucent polygon leaves the polygon ID under it */
 } PicaPoly;
 
 typedef struct {
@@ -28,6 +29,7 @@ typedef struct {
     int edge;                  /* nds_gpu_edge with DISP3DCNT bit 5: the edge marking is drawn */
     int clear_id;              /* polygon ID of the clear (CLEAR_COLOR bits 24..29) */
     unsigned int edge_color[8]; /* RGB 8 bits, R in the low byte, by polygon ID / 8 */
+    int edge_aa;               /* nds_edge_aa with DISP3DCNT bit 4: an edge pixel is blended with the pixel behind it */
 } PicaFrame;
 
 int pica_init(void);           /* 1 if the GPU path is ready (once; later calls return the first answer) */
