@@ -259,6 +259,9 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `nds_edge_opaque` (new value, this game only). With the anti-aliasing on, the DS blends each outline pixel about half
   and half with what lies behind it; the runtime drew it in the full edge colour. With `nds_edge_aa` (new value, this
   game only; 3D drawn by the GPU), checked against an emulator: across the roof of a house it gives the same colour.
+- 3DS: each game reads its own arguments, `sdmc:/nds2cia/args_<game code>.txt` (for example `args_IPKE.txt`), so
+  several games can sit on one SD card without editing a file between them; `args.txt` is still read when a game has
+  no file of its own.
 - Translator test: `lift_diff.py` no longer reports differences that come from the test itself. On the first save
   states of Pokemon HeartGold (field and battle) it reported 15 and 81 differing functions, and none of them was a
   translation error. Calls are now skipped when they read stack bytes not written since their frame was made, read a

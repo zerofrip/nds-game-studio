@@ -10,7 +10,8 @@
  * standard input (--pipe). Here a thread of this file plays the launcher: at each VBlank it copies the last finished
  * frames to the two screens and sends the 3DS buttons and the touch screen as 16-byte packets (present.c input_thread).
  *
- * Arguments: sdmc:/nds2cia/args.txt, one argument per line; the first is the ROM. Log: sdmc:/nds2cia/log.txt. */
+ * Arguments: sdmc:/nds2cia/args_<game code>.txt (each game its own), else sdmc:/nds2cia/args.txt; one argument per line,
+ * the first is the ROM. Log: sdmc:/nds2cia/log.txt. */
 #ifdef __3DS__ /* native_build.py compiles every common source on the PC: nothing there */
 #include <3ds.h>
 #include <malloc.h>
@@ -34,6 +35,8 @@
 
 #define LOG_PATH "sdmc:/nds2cia/log.txt"
 #define ARGS_PATH "sdmc:/nds2cia/args.txt"
+/* the game code, from the tables nds2cia generates with the game (weak: 0 in a build without it) */
+extern const char nds2cia_game[] __attribute__((weak));
 
 static FILE *log_file;
 static unsigned long big_failed; /* bytes of BIG buffers that could not be allocated (big_alloc_all) */
@@ -377,7 +380,13 @@ int os_get_args(const char **argv, int max) {
     static int argc;
     if (!argc) {
         args[argc++] = "nds2cia";
-        u32 n = os_file_read(ARGS_PATH, text, sizeof text - 1);
+        u32 n = (u32)-1;
+        if (nds2cia_game) { /* this game's own arguments first: several games on one SD card */
+            char path[64];
+            snprintf(path, sizeof path, "sdmc:/nds2cia/args_%.8s.txt", nds2cia_game);
+            n = os_file_read(path, text, sizeof text - 1);
+        }
+        if (n == (u32)-1) n = os_file_read(ARGS_PATH, text, sizeof text - 1);
         if (n == (u32)-1) n = 0;
         text[n] = 0;
         for (char *p = text; *p && argc < 28;) {
