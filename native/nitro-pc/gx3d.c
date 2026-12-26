@@ -297,7 +297,29 @@ static void write_clip_readback(void) {
 
 static void exec_cmd(u32 cmd, const u32 *p);
 
+/* nds_swap_wait (Super Mario 64 DS): after SWAP_BUFFERS the DS geometry engine takes no command until the VBlank
+ * that hands the list over; the commands the game sends meanwhile belong to the next frame. They are kept here and run
+ * after the hand-over (gx_begin_frame). Without it they went into the list being finished: at the menu the lists held
+ * 588 to 1440 polygons instead of about 1090, and the background and parts of Mario's cap flickered. */
+extern const u32 nds_swap_wait;
+static u32 *defer_buf, defer_n, defer_cap; /* on the heap: the menu needs up to 33000 words; more would take the memory the game maps later */
+
 static void exec(u32 cmd, const u32 *p) {
+    if (nds_swap_wait && swap_pending) {
+        static int tried;
+        if (!tried) {
+            tried = 1;
+            for (defer_cap = 65536; defer_cap >= 16384 && !(defer_buf = os_mem_alloc(0, defer_cap * 4)); defer_cap /= 2) {}
+            if (!defer_buf) nds_log("3D: no memory to hold the commands after SWAP_BUFFERS");
+            else nds_log("3D: %u KB hold the commands after SWAP_BUFFERS", (unsigned)(defer_cap / 256));
+        }
+        u32 n = param_count[cmd];
+        if (defer_buf && defer_n + 1 + n <= defer_cap) { /* full: the command runs now, as without the value */
+            defer_buf[defer_n++] = cmd;
+            for (u32 i = 0; i < n; i++) defer_buf[defer_n++] = p[i];
+            return;
+        }
+    }
     if (nds_cb.gx) {
         u32 copy[32];
         u32 n = param_count[cmd];
@@ -1477,4 +1499,15 @@ void gx_begin_frame(void) {
     list_fresh = 1;
     __sync_lock_release(&list_lock);
     poly_count[build] = 0;
+    if (defer_n) { /* nds_swap_wait: the next frame's commands, up to its own SWAP_BUFFERS (the rest waits again) */
+        u32 i = 0;
+        while (i < defer_n && !swap_pending) {
+            u32 cmd = defer_buf[i];
+            exec(cmd, &defer_buf[i + 1]);
+            i += 1 + param_count[cmd];
+        }
+        u32 k = 0;
+        while (i < defer_n) defer_buf[k++] = defer_buf[i++];
+        defer_n = k;
+    }
 }

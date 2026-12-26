@@ -266,6 +266,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   exit waited 0.5 s for the 3D frame being drawn and then closed the GPU service anyway; a render thread still in
   that frame then sent a command to the closed service (a data abort in gspSubmitGxCommand). The exit now waits up
   to 2 s and, if the frame is still not done, leaves the GPU service to the end of the process.
+- Super Mario 64 DS (ASMP): the bottom screen of the menu with Mario's face no longer flickers (the whole screen
+  turning white for a frame, parts of Mario's cap missing). On the DS the 3D engine takes no command after
+  SWAP_BUFFERS until the VBlank that hands the list over; the runtime put the commands the game sent meanwhile into
+  the list being finished, which then held 600 to 1500 polygons instead of about 1000. With `nds_swap_wait` (this
+  game only) those commands are kept, in a buffer of up to 256 KB, and run after the hand-over.
 - Super Mario 64 DS (ASMP): the game no longer stops the console when it pauses its music. Its sound command 2 is
   PAUSE_SEQ in the launch SDK; the runtime took it for PREPARE_SEQ (with `nds_snd_launch_ids`, this game only), so
   a pause asked for a sequence at address 1, which the sound code then read. A sequence is now read at its start
