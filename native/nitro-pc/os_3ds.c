@@ -89,6 +89,11 @@ static void launcher_thread(void *arg);
 static Thread launcher;
 static Handle game_thread; /* the main thread, which runs the game */
 static LightEvent in_event; /* input packets waiting for present.c's input thread */
+/* nds_3ds_scale (per game; "--scale" and the number on the next line of the arguments file win): the DS picture on
+ * the 3DS screens. 0: as it is, 256x192 in the middle; 1 and 2: 1.25 times as large, 320x240 (the full height, the
+ * bottom screen exactly), 1 by the nearest pixel, 2 sharp (gx3d_pica.c). The touch screen follows. */
+extern const u32 nds_3ds_scale;
+int os_screen_scale;
 
 void nds_start(void);
 int main(void) {
@@ -116,6 +121,12 @@ int main(void) {
     int32_t prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     svcDuplicateHandle(&game_thread, CUR_THREAD_HANDLE); /* os_exit lowers it when another thread ends the process */
+    const char *av[32];
+    int ac = os_get_args(av, 32); /* read once, kept: nds_start gets the same */
+    os_screen_scale = (int)nds_3ds_scale;
+    for (int i = 1; i + 1 < ac; i++)
+        if (!strcmp(av[i], "--scale")) os_screen_scale = av[i + 1][0] && !av[i + 1][1] ? av[i + 1][0] - '0' : -1;
+    if (os_screen_scale < 0 || os_screen_scale > 2) os_screen_scale = 0;
     launcher = threadCreate(launcher_thread, 0, 0x8000, prio - 1, 0, false); /* above the game, on its core: VBlank-paced; joined at exit */
     nds_start();
     return 3;
@@ -584,8 +595,28 @@ void *os_shm_open(const char *name) {
     return shm;
 }
 
+/* os_screen_scale: the DS pixel of a screen pixel 1.25 times as large, (4i + 2) / 5 (the nearest one, as the GPU) */
+static int scaled(int i) { return (4 * i + 2) / 5; }
+
 /* a 256 x 192 frame (bytes R, G, B, A) to a framebuffer (BGR8, rotated: columns of `height` pixels) */
 static void blit(const u32 *src, u8 *fb, int fb_w, int fb_h) {
+    if (os_screen_scale) { /* 320x240: one column and row in four is shown twice */
+        static u32 row_at[240];
+        if (!row_at[239])
+            for (int y = 0; y < 240; y++) row_at[y] = (u32)scaled(y) * FRAME_W;
+        u8 *col = fb + ((fb_w - 320) / 2 * fb_h + fb_h - 1) * 3;
+        for (int x = 0; x < 320; x++, col += fb_h * 3) {
+            const u32 *s = src + scaled(x);
+            u8 *d = col;
+            for (int y = 0; y < 240; y++, d -= 3) {
+                u32 c = s[row_at[y]];
+                d[0] = (u8)(c >> 16);
+                d[1] = (u8)(c >> 8);
+                d[2] = (u8)c;
+            }
+        }
+        return;
+    }
     int ox = (fb_w - FRAME_W) / 2, oy = (fb_h - FRAME_H) / 2;
     for (int x = 0; x < FRAME_W; x++) {
         u8 *col = fb + ((x + ox) * fb_h + (fb_h - 1 - oy)) * 3;
@@ -637,6 +668,7 @@ static void launcher_thread(void *arg) {
             touchPosition t;
             hidTouchRead(&t);
             int x = (int)t.px - (320 - FRAME_W) / 2, y = (int)t.py - (240 - FRAME_H) / 2;
+            if (os_screen_scale) x = scaled(t.px), y = scaled(t.py);
             if (x >= 0 && x < FRAME_W && y >= 0 && y < FRAME_H) {
                 packet[1] = 1;
                 packet[2] = (u16)x;

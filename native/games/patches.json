@@ -4545,7 +4545,8 @@
    "nds_obj_fast": "1",
    "nds_paint_skip": "1",
    "nds_layer16": "1",
-   "nds_3d_bright": "1"
+   "nds_3d_bright": "1",
+   "nds_3ds_scale": "2"
   },
   "names": {
    "0x01ffa9dc": "_ll_udiv",
@@ -5399,7 +5400,8 @@
    "nds_nvram": "1",
    "nds_gxfifo_irq": "1",
    "nds_tp_validity": "1",
-   "nds_snd_src_check": "1"
+   "nds_snd_src_check": "1",
+   "nds_3ds_scale": "2"
   },
   "overlays": "multi",
   "hooks": {
@@ -5723,7 +5725,8 @@
    "nds_paint_skip": "1",
    "nds_layer16": "1",
    "nds_texmtx_trans": "1",
-   "nds_thread_stack": "256"
+   "nds_thread_stack": "256",
+   "nds_3ds_scale": "2"
   },
   "stubs": {
    "0x01ff8000": "nds_stub_return",

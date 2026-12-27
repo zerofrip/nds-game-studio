@@ -332,6 +332,13 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   of it. Now the next block is read ahead by a thread of its own while the game goes on (`nds_rom_prefetch`), and the
   sound alarms reach the game at every poll instead of once a frame (`nds_snd_alarm_poll`); new values, this game
   only. Two recordings of the title music: no gap, sample for sample as melonDS.
+- 3DS, Pokemon Black 2, Pokemon HeartGold, Super Mario 64 DS: the DS picture is shown 1.25 times as large, 320x240,
+  the full height of both screens (the bottom screen exactly, a 40-pixel border left and right on the top screen),
+  instead of 256x192 in the middle. 1.25 is the largest size that fits: twice the size would need 512x384. To keep
+  every DS pixel the same width, the GPU copies each composed screen at exactly twice the DS size, then filters it down
+  to the screen, so only the edges of a DS pixel blend. The touch screen follows the larger picture. New value
+  `nds_3ds_scale` (0: as before, 1: 1.25 times by the nearest pixel, 2: 1.25 times sharp), 2 for these three games;
+  `--scale` and a number on the next line of the arguments file choose another one.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

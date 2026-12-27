@@ -524,8 +524,17 @@ volatile unsigned int pica_shown; /* frames given to the screens (os_3ds.c count
 static int compose_ready = -1, layer_buf;
 static C3D_RenderTarget *screen_target[2];
 static C3D_Tex layer_tex[2][2], tex3d; /* [buffer][engine]: the CPU fills one set while the GPU may still read the other */
-static GVtx *quad;                     /* 4 vertices per screen, a strip */
+static GVtx *quad;                     /* 4 vertices per screen, a strip; then 4 over a whole coarse or fine target */
 static C3D_BufInfo quad_buf;
+/* os_screen_scale (os_3ds.c, nds_3ds_scale): 1 and 2 show the picture 1.25 times as large, 320x240. With 2 each
+ * screen is composed at the DS size into a coarse target, copied at twice the size (every DS pixel 2x2) into a fine
+ * target, which is then drawn on the screen with linear filtering: edges of a DS pixel blend over less than one
+ * screen pixel, the pixels keep one width (1 takes the nearest pixel: one column and row in four is doubled).
+ * Composing straight at twice the size gives the same picture but costs the GPU 2 ms more a frame (SM64DS). */
+#define FINE_QUAD 8
+static C3D_RenderTarget *fine_target[2], *coarse_target[2];
+static C3D_Tex fine_tex[2], coarse_tex[2];
+static int fine;
 
 static void tex_alias(C3D_Tex *t, void *data) {
     memset(t, 0, sizeof *t);
@@ -546,8 +555,42 @@ int pica_compose_init(void) {
     const u32 out = GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                     GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
                     GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
-    quad = linearAlloc(8 * sizeof(GVtx));
+    quad = linearAlloc(12 * sizeof(GVtx));
     if (!quad) return 0;
+    extern int os_screen_scale;
+    const int scale = os_screen_scale, dw = scale ? 320 : W, dh = scale ? 240 : H;
+    if (scale == 2) {
+        fine = 1;
+        for (int s = 0; s < 2 && fine; s++) {
+            fine_target[s] = C3D_RenderTargetCreate(2 * W, 2 * H, GPU_RB_RGBA8, -1);
+            coarse_target[s] = C3D_RenderTargetCreate(W, H, GPU_RB_RGBA8, -1);
+            if (!fine_target[s] || !coarse_target[s]) fine = 0;
+        }
+        if (!fine) {
+            for (int s = 0; s < 2; s++) {
+                if (fine_target[s]) C3D_RenderTargetDelete(fine_target[s]), fine_target[s] = 0;
+                if (coarse_target[s]) C3D_RenderTargetDelete(coarse_target[s]), coarse_target[s] = 0;
+            }
+            nds_log("3DS screens: no memory for the fine targets, the nearest pixel");
+        }
+        for (int s = 0; s < 2 && fine; s++) { /* read as a 512x512 texture (rows 384..511 are never sampled) */
+            tex_alias(&coarse_tex[s], coarse_target[s]->frameBuf.colorBuf); /* as tex3d */
+            tex_alias(&fine_tex[s], fine_target[s]->frameBuf.colorBuf);
+            fine_tex[s].width = fine_tex[s].height = 512;
+            fine_tex[s].size = 512 * 512 * 4;
+            fine_tex[s].param = GPU_TEXTURE_MODE(GPU_TEX_2D) | GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) |
+                                GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) | GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) |
+                                GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
+        }
+    }
+    if (scale) nds_log("3DS screens: the picture 1.25 times as large, %s", fine ? "sharp" : "the nearest pixel");
+    {
+        /* a whole coarse or fine target, the layers' rows from the top (as edge_quad); 384 / 512 = 192 / 256 */
+        static const float corner[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+        for (int i = 0; i < 4; i++)
+            quad[FINE_QUAD + i] = (GVtx){corner[i][0] * 2 - 1, 1 - corner[i][1] * 2, -0.5f, 1, 1, 1, 1, 1, corner[i][0],
+                                         1.0f - corner[i][1] * H / 256.0f};
+    }
     for (int s = 0; s < 2; s++) {
         screen_target[s] = C3D_RenderTargetCreate(240, screen_w[s], GPU_RB_RGBA8, -1);
         if (!screen_target[s]) return 0;
@@ -558,17 +601,18 @@ int pica_compose_init(void) {
             memset(mem, 0, LAYER_BYTES);
             tex_alias(&layer_tex[b][s], mem);
         }
-        /* the DS picture in the middle of the screen; texture rows 0..191 from the top: v = 1 - row / 256 */
+        /* the DS picture (dw x dh) in the middle of the screen; texture rows 0..191 from the top: v = 1 - row / 256
+         * (a fine target: rows 0..383 of 512, the same v) */
         C3D_Mtx proj;
         Mtx_OrthoTilt(&proj, 0.0f, (float)screen_w[s], 240.0f, 0.0f, 1.0f, -1.0f, true);
-        float x0 = (float)((screen_w[s] - W) / 2), y0 = (float)((240 - H) / 2);
+        float x0 = (float)((screen_w[s] - dw) / 2), y0 = (float)((240 - dh) / 2);
         static const float corner[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
         for (int i = 0; i < 4; i++) {
-            C3D_FVec p = Mtx_MultiplyFVec4(&proj, FVec4_New(x0 + corner[i][0] * W, y0 + corner[i][1] * H, 0.5f, 1.0f));
+            C3D_FVec p = Mtx_MultiplyFVec4(&proj, FVec4_New(x0 + corner[i][0] * dw, y0 + corner[i][1] * dh, 0.5f, 1.0f));
             quad[s * 4 + i] = (GVtx){p.x, p.y, p.z, p.w, 1, 1, 1, 1, corner[i][0], 1.0f - corner[i][1] * H / 256.0f};
         }
     }
-    GSPGPU_FlushDataCache(quad, 8 * sizeof(GVtx));
+    GSPGPU_FlushDataCache(quad, 12 * sizeof(GVtx));
     BufInfo_Init(&quad_buf);
     BufInfo_Add(&quad_buf, quad, sizeof(GVtx), 3, 0x210);
     tex_alias(&tex3d, target->frameBuf.colorBuf); /* 256x192 target: rows 192..255 are never sampled */
@@ -598,7 +642,7 @@ void pica_release(void) {
     LightLock_Unlock(&gpu_lock);
 }
 
-static void pass(int screen, C3D_Tex *t, u32 constant, int blend, GPU_TESTFUNC test) {
+static void pass(int first, C3D_Tex *t, u32 constant, int blend, GPU_TESTFUNC test) {
     C3D_TexEnv *env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
     if (t) {
@@ -614,7 +658,7 @@ static void pass(int screen, C3D_Tex *t, u32 constant, int blend, GPU_TESTFUNC t
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ZERO);
     else
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-    C3D_DrawArrays(GPU_TRIANGLE_STRIP, screen * 4, 4);
+    C3D_DrawArrays(GPU_TRIANGLE_STRIP, first, 4);
 }
 
 void pica_present(const PicaScreen *engines, int top_engine) {
@@ -634,16 +678,25 @@ void pica_present(const PicaScreen *engines, int top_engine) {
         int e = s ? !top_engine : top_engine;
         const PicaScreen *p = &engines[e];
         C3D_Tex *layer = &layer_tex[layer_buf][e];
-        C3D_RenderTargetClear(screen_target[s], C3D_CLEAR_ALL, 0x000000FF, 0);
-        C3D_FrameDrawOn(screen_target[s]);
+        C3D_RenderTarget *dst = fine ? coarse_target[s] : screen_target[s];
+        const int q = fine ? FINE_QUAD : s * 4;
+        C3D_RenderTargetClear(dst, C3D_CLEAR_ALL, 0x000000FF, 0);
+        C3D_FrameDrawOn(dst);
         if (p->with3d) {
-            pass(s, layer, 0, 0, GPU_EQUAL);
-            pass(s, &tex3d, 0, 1, GPU_ALWAYS);
+            pass(q, layer, 0, 0, GPU_EQUAL);
+            pass(q, &tex3d, 0, 1, GPU_ALWAYS);
         }
-        pass(s, layer, 0, 1, GPU_GREATER);
+        pass(q, layer, 0, 1, GPU_GREATER);
         if ((p->bright_mode == 1 || p->bright_mode == 2) && p->bright) {
             u32 a = p->bright >= 16 ? 255 : (u32)p->bright * 16;
-            pass(s, 0, a << 24 | (p->bright_mode == 1 ? 0xFFFFFF : 0), 1, GPU_ALWAYS);
+            pass(q, 0, a << 24 | (p->bright_mode == 1 ? 0xFFFFFF : 0), 1, GPU_ALWAYS);
+        }
+        if (fine) { /* the composed picture at twice the size, then filtered down to the screen */
+            C3D_FrameDrawOn(fine_target[s]);
+            pass(FINE_QUAD, &coarse_tex[s], 0, 0, GPU_ALWAYS);
+            C3D_RenderTargetClear(screen_target[s], C3D_CLEAR_ALL, 0x000000FF, 0);
+            C3D_FrameDrawOn(screen_target[s]);
+            pass(s * 4, &fine_tex[s], 0, 0, GPU_ALWAYS);
         }
     }
     C3D_FrameEnd(0);
