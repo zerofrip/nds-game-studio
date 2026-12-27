@@ -976,6 +976,9 @@ void gx_wait(void); /* gx3d.c */
  * with its own work, takes the 8-line pieces left (share_help) with its own line buffers instead of waiting */
 extern const u32 nds_engine_share;
 static Band *volatile share_band;
+/* nds_engine_share 2 (Pokemon Black 2's battle: engine A takes the render thread 15 ms, engine B the helper 13 ms): the
+ * other way too - the render thread publishes engine A's lines, and the helper, done with engine B, takes the pieces left */
+static Band *volatile share_band_a;
 
 static int render_engine(const Eng *base, u32 *screen) {
     Eng e = *base;
@@ -1011,6 +1014,12 @@ static int render_engine(const Eng *base, u32 *screen) {
             __sync_synchronize();
             share_band = &sb;
             lines_band(&sb, e.band, 1);
+        } else if (e.tex && nds_engine_share >= 2 && e.main) { /* engine A on the render thread */
+            static Band sa;
+            sa = b;
+            __sync_synchronize();
+            share_band_a = &sa;
+            lines_band(&sa, e.band, 1);
         } else if (e.tex) lines_band(&b, e.band, 1);
         else gfx_parallel(lines_band, &b);
     }
@@ -1286,6 +1295,11 @@ static void engine_job(void *arg, int band, int bands) {
     EngJob *j = arg;
     s64 t = os_time_now();
     j->with3d = render_engine(&j->e, raw[1]);
+    Band *sa = nds_engine_share >= 2 ? share_band_a : 0; /* engine A's pieces still free (0: not published yet) */
+    if (sa && pool_size + 2 < MAX_THREADS) {
+        __sync_synchronize();
+        lines_band(sa, pool_size + 2, 1);
+    }
     j->time = os_time_now() - t;
 }
 
@@ -1306,7 +1320,7 @@ static void compose_first(const Eng *a, const Eng *b, s64 *pt) {
     job.e.paint = 1;
     job.e.tex = pica_layer(1);
     job.e.band = 1;
-    share_band = 0;
+    share_band = share_band_a = 0;
     pool_start(engine_job, &job);
     Eng ep = *a;
     ep.paint = 1;
@@ -1326,7 +1340,7 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
         job.e.paint = 1;
         job.e.tex = pica_layer(1);
         job.e.band = 1;
-        share_band = 0;
+        share_band = share_band_a = 0;
         pool_start(engine_job, &job);
     }
     for (int i = 0; i < 2; i++) {
