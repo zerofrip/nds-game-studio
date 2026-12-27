@@ -298,6 +298,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   it. As in the firmware, an ended track now leaves its player (`nds_snd_close`, new value, this game only). Checked on
   a New 3DS against an emulator: the music goes on for the 55 seconds recorded, same envelope (correlation 0.94).
   It is still about 4.5 dB louder than in the emulator.
+- 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
+  libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
+  threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
+  DS: the 3D polygon list, a 128 KB copy into the linear heap). Every thread now stops at its next wait before
+  exit(), which waits for them (at most about 1.5 s). Checked on a New 3DS: 12 exits in a row (Super Mario 64 DS 6,
+  HeartGold 3, Black 2 3), all back to the launcher.
 - Super Mario 64 DS (ASMP): the game no longer stops the console when it pauses its music. Its sound command 2 is
   PAUSE_SEQ in the launch SDK; the runtime took it for PREPARE_SEQ (with `nds_snd_launch_ids`, this game only), so
   a pause asked for a sequence at address 1, which the sound code then read. A sequence is now read at its start

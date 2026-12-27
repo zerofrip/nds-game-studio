@@ -187,7 +187,21 @@ void os_mem_protect(void *p, u32 size, int prot) {
  * report when the game's frames stop. */
 static const char *volatile game_where = "game code";
 static volatile u32 game_calls;
-#define GAME_AT(s) do { if (!threadGetCurrent()) { game_where = (s); game_calls++; } } while (0)
+/* Exit: libctru's exit() frees the heaps (the linear heap too) and goes back to the Homebrew Launcher in this same
+ * process, while the runtime's threads still run: the game thread (only lowered in priority) and the render thread
+ * then wrote into freed memory (data aborts after the exit keys, seen on Super Mario 64 DS: the 3D polygon list, a
+ * 128 KB copy into the linear heap). Once os_exit has begun, every thread but the exiting one stops at its next wait
+ * in this file and sleeps; os_exit waits for them (a thread blocked in a wait writes nothing). */
+static volatile int park_all;
+static volatile u32 parked, game_parked;
+static Thread exit_thread;
+static void park_check(void) {
+    if (!park_all || threadGetCurrent() == exit_thread) return;
+    if (!threadGetCurrent()) game_parked = 1;
+    __atomic_add_fetch(&parked, 1, __ATOMIC_SEQ_CST);
+    for (;;) svcSleepThread(1000000000);
+}
+#define GAME_AT(s) do { park_check(); if (!threadGetCurrent()) { game_where = (s); game_calls++; } } while (0)
 
 /* ------------------------------------------------------------------ files */
 static void *file_load(const char *path, u32 *size) {
@@ -319,6 +333,16 @@ void os_exit(u32 code) {
     /* from another thread (the launcher's key combination, the watchdog's user): the game thread may be spinning on
      * core 0, where it would starve the threads that exit() waits for; it gets the lowest priority first */
     if (threadGetCurrent() && game_thread) svcSetThreadPriority(game_thread, 0x3F);
+    /* the other threads stop at their next wait: the game thread first (it starts the frames the others draw), then
+     * until no thread has stopped for 100 ms (1 s at most) */
+    exit_thread = threadGetCurrent();
+    park_all = 1;
+    for (int i = 0; i < 50 && exit_thread && !game_parked; i++) svcSleepThread(10000000);
+    for (u32 i = 0, last = parked, quiet = 0; i < 100 && quiet < 10; i++) {
+        svcSleepThread(10000000);
+        if (parked != last) last = parked, quiet = 0;
+        else quiet++;
+    }
     /* the launcher thread reads HID and writes the framebuffers: it stops for good before they are closed */
     launcher_stop = 1;
     if (launcher && threadGetCurrent() != launcher) threadJoin(launcher, U64_MAX);
@@ -646,7 +670,7 @@ u32 os_audio_depth(OsAudio *a) { return BUFFERS; }
 
 s16 *os_audio_acquire(OsAudio *a) {
     ndspWaveBuf *w = &a->wave[a->cur];
-    while (w->status == NDSP_WBUF_QUEUED || w->status == NDSP_WBUF_PLAYING) svcSleepThread(1000000);
+    while (w->status == NDSP_WBUF_QUEUED || w->status == NDSP_WBUF_PLAYING) { park_check(); svcSleepThread(1000000); }
     return (s16 *)w->data_vaddr;
 }
 
