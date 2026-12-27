@@ -197,6 +197,7 @@ typedef struct {
     int nobjs;
     const u16 *aff[2]; /* aff_prepare: BG2, BG3 as an affine 16-bit map drawn once for the frame (bg_extended) */
     int band;          /* nds_engine_split: the line buffers (band_lines) of an engine drawn with a GPU texture */
+    int solo;          /* nds_cap_gpu: drawn and composed by the render thread alone (the helper draws engine B meanwhile) */
 } Eng;
 
 #define NOPIX 0xFFFF
@@ -1021,6 +1022,7 @@ static int render_engine(const Eng *base, u32 *screen) {
             share_band_a = &sa;
             lines_band(&sa, e.band, 1);
         } else if (e.tex) lines_band(&b, e.band, 1);
+        else if (e.solo) lines_band(&b, 0, 1);
         else gfx_parallel(lines_band, &b);
     }
     return with3d;
@@ -1229,7 +1231,8 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
     u32 bright = mb & 31;
     if (bright > 16) bright = 16;
     Compose c = {fine, f, k, w, h, margin, with3d, color3d, out, mb >> 14, bright, 0};
-    gfx_parallel(compose_band, &c);
+    if (e->solo) compose_band(&c, 0, 1);
+    else gfx_parallel(compose_band, &c);
     if (nds_capture_3d && e->main) {
         u32 dispcnt = *(const u32 *)e->io;
         Eng probe = *e;
@@ -1245,6 +1248,17 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
                 for (int y = 0; y < h; y++) {
                     u32 *o = out + y * FRAME_STRIDE;
                     const u32 *p = cap_out + y * w;
+                    if (e->solo) /* nds_cap_gpu: the same sums, two channels at a time (10 bits each, clamped to 255) */
+                        for (int x = 0; x < w; x++) {
+                            u32 a = o[x], b = had ? p[x] : 0;
+                            u32 lo = ((a & 0xFF00FFu) * eva + (b & 0xFF00FFu) * evb) >> 4 & 0x03FF03FFu;
+                            u32 hi = (((a >> 8) & 0xFF00FFu) * eva + ((b >> 8) & 0xFF00FFu) * evb) >> 4 & 0x03FF03FFu;
+                            u32 ol = (lo + 0x7F007F00u) & 0x80008000u, oh = (hi + 0x7F007F00u) & 0x80008000u; /* lanes over 255 */
+                            lo = (lo | (ol >> 15) * 0xFFu) & 0xFF00FFu;
+                            hi = (hi | (oh >> 15) * 0xFFu) & 0xFF00FFu;
+                            o[x] = lo | hi << 8;
+                        }
+                    else
                     for (int x = 0; x < w; x++) {
                         u32 a = o[x], b = had ? p[x] : 0, r = 0;
                         for (int s = 0; s < 32; s += 8) {
@@ -1272,7 +1286,7 @@ int gx_gpu_picture(void); /* gx3d.c */
 static int gpu_compose = -1;
 
 /* the 256x192 pixels of an engine drawn without lines() (white, VRAM display) as its GPU texture */
-typedef struct { const u32 *raw; u32 *tex; int with3d; volatile long next; int t16; } Layer;
+typedef struct { const u32 *raw; u32 *tex; int with3d; volatile long next; int t16; const u32 *rgb; } Layer;
 
 static void layer_band(void *arg, int band, int bands) {
     Layer *L = arg;
@@ -1280,7 +1294,15 @@ static void layer_band(void *arg, int band, int bands) {
         int ty = (int)__sync_fetch_and_add(&L->next, 1); /* a row of tiles: 8 lines */
         if (ty >= 24) return;
         for (int r = 0; r < 8; r++) {
-            if (L->t16) layer_row16(L->raw + (ty * 8 + r) * 256, (u16 *)L->tex, ty * 8 + r);
+            if (L->rgb) { /* nds_cap_gpu: engine A's finished picture (8 bits per channel), 15 bits as the DS shows it */
+                u32 row[256];
+                const u32 *src = L->rgb + (ty * 8 + r) * FRAME_STRIDE;
+                for (int x = 0; x < 256; x++) {
+                    u32 c = src[x];
+                    row[x] = PIXEL(((c >> 3) & 31) | ((c >> 11) & 31) << 5 | ((c >> 19) & 31) << 10, K_SOLID, 0);
+                }
+                layer_row(row, L->tex, ty * 8 + r, 0);
+            } else if (L->t16) layer_row16(L->raw + (ty * 8 + r) * 256, (u16 *)L->tex, ty * 8 + r);
             else layer_row(L->raw + (ty * 8 + r) * 256, L->tex, ty * 8 + r, L->with3d);
         }
     }
@@ -1331,8 +1353,19 @@ static void compose_first(const Eng *a, const Eng *b, s64 *pt) {
     prof_mark(1, pt);
 }
 
-/* the frame of render_once, both engines put on the screens by the GPU; first: compose_first drew engine A */
-static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int first) {
+/* nds_cap_gpu, before the 3D: engine B alone to the helper thread (engine A is composed by the CPU, render_once) */
+static void compose_b_first(const Eng *b) {
+    job.e = *b;
+    job.e.paint = 1;
+    job.e.tex = pica_layer(1);
+    job.e.band = 1;
+    share_band = share_band_a = 0;
+    pool_start(engine_job, &job);
+}
+
+/* the frame of render_once, both engines put on the screens by the GPU; first: compose_first drew engine A (or, with
+ * a_raw, only engine B was started: a_raw is engine A's finished picture, 8 bits per channel, its brightness applied) */
+static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int first, const u32 *a_raw) {
     PicaScreen scr[2];
     int split = first || split_frame(a, b);
     if (split && !first) {
@@ -1349,7 +1382,8 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
         ep.paint = 1;
         ep.tex = pica_layer(i);
         int with3d;
-        if (!i && first) with3d = first_with3d;
+        if (!i && a_raw) with3d = 0;
+        else if (!i && first) with3d = first_with3d;
         else if (i && split) {
             if (nds_engine_share) share_help();
             pool_join();
@@ -1361,14 +1395,17 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
             prof_t[4 + i] += os_time_now() - pe;
         }
         u32 dm = (*(const u32 *)e->io >> 16) & 3;
-        if (dm == 0 || (e->main && dm == 2)) { /* render_engine filled raw without lines() */
-            Layer L = {raw[i], ep.tex, with3d, 0, layer16 && i == 1};
-            gfx_parallel(layer_band, &L);
+        if (dm == 0 || (e->main && dm == 2) || (!i && a_raw)) { /* render_engine filled raw without lines() */
+            Layer L = {raw[i], ep.tex, with3d, 0, layer16 && i == 1, !i ? a_raw : 0};
+            /* nds_cap_gpu: engine A's picture is converted by the render thread alone, while the helper still draws
+             * engine B (gfx_parallel would first wait for it) */
+            if (!i && a_raw) layer_band(&L, 0, 1);
+            else gfx_parallel(layer_band, &L);
         }
         u32 mb = *(const u16 *)(e->io + 0x6C);
         scr[i].with3d = with3d;
-        scr[i].bright_mode = (int)(mb >> 14);
-        scr[i].bright = (int)(mb & 31) > 16 ? 16 : (int)(mb & 31);
+        scr[i].bright_mode = !i && a_raw ? 0 : (int)(mb >> 14);
+        scr[i].bright = !i && a_raw ? 0 : (int)(mb & 31) > 16 ? 16 : (int)(mb & 31);
         prof_mark(1 + i, pt);
     }
     gx_release();
@@ -1480,6 +1517,16 @@ static void render_once(void) {
         /* nds_engine_split: both engines' lines before the 3D (gpu_compose and !cpu_frame: composed by the GPU below) */
         int first = gpu_compose == 1 && !cpu_frame && split_frame(&a, &b);
         if (first) compose_first(&a, &b, &pt);
+        /* nds_cap_gpu (Pokemon Black 2's title: Kyurem's trail, engine A plus the previous capture blended into the bank
+         * shown in display mode 2, every frame; ~19 ms per CPU-composed frame): such a frame composes only engine A on
+         * the CPU (the capture needs its picture); engine B is drawn meanwhile by the helper thread as on the
+         * GPU-composed frames, and the GPU puts both on the screens */
+        extern const u32 nds_cap_gpu;
+        int cap_gpu = nds_cap_gpu && cpu_frame && gpu_compose == 1 && nds_engine_split && pool_size >= 1 && k == 1 && w == 256 &&
+                      ((*(const u32 *)b.io >> 16) & 3) == 1;
+        static u32 *a_img; /* nds_cap_gpu: engine A's finished picture */
+        if (cap_gpu && !a_img && !(a_img = os_mem_alloc(0, FRAME_STRIDE * FRAME_ROWS * 4))) cap_gpu = 0;
+        if (cap_gpu) compose_b_first(&b);
 #endif
         const u32 *color3d = gx_render(w, h, k, margin);
         prof_mark(0, &pt);
@@ -1487,8 +1534,15 @@ static void render_once(void) {
         u32 *sa = (pow >> 15) ? back_top : back_bottom, *sb = (pow >> 15) ? back_bottom : back_top;
 #ifdef __3DS__
         last_gpu = gpu_compose_on() && !cpu_frame;
-        if (last_gpu) compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt, first);
-        else
+        if (last_gpu) compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt, first, 0);
+        else if (cap_gpu) {
+            /* engine A alone on this thread while the helper draws engine B (joined by compose_gpu) */
+            Eng as = a;
+            as.solo = 1;
+            engine_output(&as, 0, k, w, h, margin, a_img, color3d);
+            prof_mark(1, &pt);
+            compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt, 1, a_img);
+        } else
 #endif
         {
             engine_output(&a, 0, k, w, h, margin, sa, color3d);

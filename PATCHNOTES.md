@@ -303,6 +303,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   Town, Super Mario 64 DS's title menu), and the loudest notes were cut at the top (474 and 1355 clipped samples in
   the recordings). The level is now that of the console's own output: a channel at full volume on one side comes out
   at its sample's size. Checked on a New 3DS: +0.1 dB and 0.0 dB from melonDS, 5 and 0 clipped samples.
+- Pokemon Black 2 (IREO), 3DS: the title screen (Kyurem in its blue flames) shows 280 to 285 frames per 5 seconds instead of
+  191 to 198. It captures the screen every frame for its trail effect, and such frames were composed by the CPU: engine B
+  and engine A one after the other, about 19 ms. Now only engine A's picture is made by the CPU (the capture needs it),
+  by the render thread alone, while the helper thread draws engine B as on the other frames, and the GPU puts both on
+  the screens (`nds_cap_gpu`, new value, this game only). The capture's blending sums two colour channels at a time
+  (the same results: 86,700 cases checked).
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

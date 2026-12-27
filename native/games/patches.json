@@ -5706,6 +5706,7 @@
    "nds_tex_partial": "1",
    "nds_gpu_compose": "1",
    "nds_compose_switch": "1",
+   "nds_cap_gpu": "1",
    "nds_gpu_edge": "2",
    "nds_edge_aa": "1",
    "nds_cull_det": "1",
