@@ -5695,6 +5695,8 @@
    "nds_snd_prio": "1",
    "nds_snd_cmds": "1",
    "nds_snd_alarm_frac": "1",
+   "nds_snd_alarm_poll": "1",
+   "nds_rom_prefetch": "1",
    "nds_stack_reuse": "1",
    "nds_nvram": "1",
    "nds_twl_shared": "1",

@@ -326,6 +326,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   stream buffer (31 ms) was skipped every few seconds. The alarm times now keep their fraction of a sample
   (`nds_snd_alarm_frac`, new value, this game only): the recorded title music matches melonDS sample for sample, except
   one 7.8 ms gap in a minute (a block the game fills with silence, also there before).
+- Pokemon Black 2 (IREO), 3DS: the title music no longer has short gaps (7.8 ms of silence, from once to 50 times a
+  minute). The ROM stays on the SD card, where a 32 KB block takes 7 to 15 ms to read (up to 30), and the whole game
+  waited for it; the title music is a stream read 0x200 bytes at a time, and during such a wait the game missed a block
+  of it. Now the next block is read ahead by a thread of its own while the game goes on (`nds_rom_prefetch`), and the
+  sound alarms reach the game at every poll instead of once a frame (`nds_snd_alarm_poll`); new values, this game
+  only. Two recordings of the title music: no gap, sample for sample as melonDS.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

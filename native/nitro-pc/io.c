@@ -150,6 +150,13 @@ void io_poll(void) {
     extern const u32 nds_twl_shared; /* TwlSDK : le crt0 efface les drapeaux de l'ARM7, qui les remet ensuite sur la console */
     if (nds_twl_shared) REG32(0x02FFFF8Cu) = 0xFFFFFFFFu;
     timers_poll(now);
+    /* nds_snd_alarm_poll (Pokemon Black 2's title, a PCM stream refilled at each sound alarm, 7.8 ms apart, with about
+     * two of them to spare): the alarms reach the game at every poll - within a millisecond while it waits for an
+     * interrupt - instead of once a frame (VBlank, arm7_tick), when two came together up to 23 ms late and the game
+     * filled a block of the stream with silence */
+    extern const u32 nds_snd_alarm_poll;
+    void snd_frame(void); /* snd.c */
+    if (nds_snd_alarm_poll) snd_frame();
     u32 stat = REG16(IO + 4);
     if (now >= next_vblank) {
         gfx_render();

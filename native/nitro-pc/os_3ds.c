@@ -266,6 +266,50 @@ static void rom_file_read(void *dst, u32 pos, u32 size) {
     if (R_FAILED(r) || got != size) nds_fatal("lecture de la rom impossible : %x + %x (%x lus, %x)", pos, size, (u32)got, (u32)r);
 }
 
+/* nds_rom_prefetch (Pokemon Black 2): a block read from the SD card takes 7 to 15 ms (up to 30), and the whole game
+ * waits for it - on the DS the card is read by DMA while interrupts and other threads go on. Its title music, a stream
+ * read 0x200 bytes at a time, then missed a block of the stream buffer now and then (7.8 ms of silence). The block after
+ * the one being read is read ahead by a thread of its own, above the game on its core (it mostly waits for the card);
+ * a read of a block being read ahead waits for it instead of reading it again. */
+extern const u32 nds_rom_prefetch;
+static u8 *pf_buf;
+static volatile u32 pf_want, pf_busy; /* block number + 1, 0 = none */
+static LightEvent pf_go;
+static int rom_slot_of(u32 tag) {
+    for (int i = 0; i < ROM_BLOCKS; i++)
+        if (rom_tag[i] == tag) return i;
+    return -1;
+}
+static int rom_slot_old(void) {
+    int old = 0;
+    for (int i = 1; i < ROM_BLOCKS; i++)
+        if (rom_used[i] < rom_used[old]) old = i;
+    return old;
+}
+static void pf_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        LightEvent_Wait(&pf_go);
+        park_check();
+        LightLock_Lock(&rom_lock);
+        u32 tag = pf_want;
+        pf_want = 0;
+        if (!tag || rom_slot_of(tag) >= 0) { LightLock_Unlock(&rom_lock); continue; }
+        pf_busy = tag;
+        LightLock_Unlock(&rom_lock);
+        u32 start = (tag - 1) * ROM_BLOCK, len = rom_size - start < ROM_BLOCK ? rom_size - start : ROM_BLOCK;
+        rom_file_read(pf_buf, start, len);
+        park_check();
+        LightLock_Lock(&rom_lock);
+        int slot = rom_slot_old();
+        memcpy(rom_cache + slot * ROM_BLOCK, pf_buf, len);
+        rom_tag[slot] = tag;
+        rom_used[slot] = ++rom_clock;
+        pf_busy = 0;
+        LightLock_Unlock(&rom_lock);
+    }
+}
+
 void os_rom_read(void *dst, u32 pos, u32 size) {
     GAME_AT("os_rom_read");
     LightLock_Lock(&rom_lock);
@@ -276,6 +320,12 @@ void os_rom_read(void *dst, u32 pos, u32 size) {
             nds_fatal("rom introuvable : %s", rom_path);
         rom_cache = memalign(0x1000, ROM_BLOCK * ROM_BLOCKS);
         if (!rom_cache) nds_fatal("memoire insuffisante pour le cache de la rom");
+        if (nds_rom_prefetch && (pf_buf = memalign(0x1000, ROM_BLOCK))) {
+            int32_t prio = 0x30;
+            svcGetThreadPriority(&prio, game_thread);
+            LightEvent_Init(&pf_go, RESET_ONESHOT);
+            if (!threadCreate(pf_thread, 0, 0x4000, prio - 1, 0, true)) pf_buf = 0;
+        }
     }
     if ((u64)pos + size > rom_size) nds_fatal("lecture hors de la rom : %x + %x", pos, size);
     u8 *out = dst;
@@ -290,6 +340,12 @@ void os_rom_read(void *dst, u32 pos, u32 size) {
             if (rom_tag[i] == blk + 1) slot = i;
             else if (rom_used[i] < rom_used[old]) old = i;
         }
+        if (slot < 0 && pf_buf && pf_busy == blk + 1) { /* nds_rom_prefetch: being read ahead */
+            LightLock_Unlock(&rom_lock);
+            while (pf_busy == blk + 1) svcSleepThread(200000);
+            LightLock_Lock(&rom_lock);
+            continue;
+        }
         if (slot < 0) {
             slot = old;
             u32 start = blk * ROM_BLOCK, len = rom_size - start < ROM_BLOCK ? rom_size - start : ROM_BLOCK;
@@ -299,6 +355,13 @@ void os_rom_read(void *dst, u32 pos, u32 size) {
         }
         rom_used[slot] = ++rom_clock;
         memcpy(out, rom_cache + slot * ROM_BLOCK + at, n);
+        if (pf_buf) { /* nds_rom_prefetch: the next block, if not there yet */
+            u32 next = blk + 2;
+            if ((u64)(next - 1) * ROM_BLOCK < rom_size && pf_busy != next && rom_slot_of(next) < 0) {
+                pf_want = next;
+                LightEvent_Signal(&pf_go);
+            }
+        }
         out += n;
         pos += n;
         size -= n;
