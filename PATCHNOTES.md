@@ -315,6 +315,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   window shows them and each pixel is finished by a loop of its own (blending choices taken once per line, brightness
   changes with the three channels at once, empty background rows skipped): about 10 ms, with the same colours (1,024,000
   random pixels compared, with and without windows) (`nds_blend_fast`, new value, this game only).
+- Super Mario 64 DS (ASMP), 3DS: the screen where you play with Mario's face ("TOUCH THE PICTURE!") runs at 59 frames per
+  second (291 to 296 per 5 seconds instead of 246 to 253). Its bottom screen sets a second blending target but no first
+  one, which sent every line to the slower two-layer path (9.7 ms); with no first target only a semi-transparent object
+  could blend, so a line without one is now painted layer by layer like the plain lines (5.2 ms), with the same colours
+  (1,024,000 random pixels compared) (`nds_paint_second`, new value, this game only).
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

@@ -731,6 +731,10 @@ extern const u32 nds_semi_paint; /* per game: painted lines also with second tar
  * of the other lines skips it - and finished by a loop of their own: the blending choices taken once per line, the mask
  * read only with windows, empty background rows skipped (nds_paint_skip) - with the same colours */
 extern const u32 nds_blend_fast;
+/* nds_paint_second (Super Mario 64 DS's title, Mario's face: alpha mode, a second target, no first target): with no
+ * first target only a semi-transparent object could blend (the 3D goes over the layer below it either way), so a line
+ * without such an object is painted (lines) */
+extern const u32 nds_paint_second;
 /* nds_capture_blend (Pokemon Black 2's title, motion blur): also source A blended with source B = the displayed bank itself,
  * (A x EVA + B x EVB) / 16, done on the PC-resolution image (engine_output); returns 3 when A is the 3D alone, 4 when A is
  * the engine's image (2D + 3D) */
@@ -807,6 +811,8 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
     /* no window, no second target, no brightness change: a pixel is its top layer (or the 3D over the layer below
      * it), as the search below finds it - the layers are painted from the back, the 3D marks what it covers */
     int paint = e->paint && !((e->dispcnt >> 13) & 7) && !((bldcnt >> 8) & 0x3F) && (bm < 2 || !(bldcnt & 0x3F) || !bldy);
+    /* nds_paint_second: painted when the line shows no semi-transparent object (below) */
+    const int paint_nd = !paint && nds_paint_second && e->paint && !((e->dispcnt >> 13) & 7) && !(bldcnt & 0x3F);
     /* nds_blend_paint (Pokemon Black 2's battle: alpha blending, no window): every layer shows everywhere, so the two
      * top layers of a pixel - those the search below finds - are painted from the back, a layer at a time */
     /* nds_semi_paint (Pokemon HeartGold's bottom screen during events: second targets, no first target, no window):
@@ -838,6 +844,13 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
         }
         render_objs(e, y);
         u32 *out = e->tex ? L->rows[y & 7] : screen + y * 256;
+        int lpaint = paint;
+        if (paint_nd) { /* render_objs fills semi a word at a time: band_lines is aligned */
+            const u32 *sw = (const u32 *)L->semi;
+            u32 any = 0;
+            for (int i = 0; i < 64; i++) any |= sw[i];
+            lpaint = !any;
+        }
         if (psemi) {
             for (int x = 0; x < 256; x++) { out[x] = backdrop; lay[x] = 5; }
             for (int p = 3; p >= 0; p--) {
@@ -860,7 +873,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
 #endif
             continue;
         }
-        if (paint) {
+        if (lpaint) {
             for (int x = 0; x < 256; x++) out[x] = backdrop;
             for (int p = 3; p >= 0; p--) {
                 for (int n = 3; n >= 0; n--) { /* the lower number in front, at one priority */

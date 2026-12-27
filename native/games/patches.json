@@ -4540,6 +4540,7 @@
    "nds_engine_split": "1",
    "nds_engine_share": "2",
    "nds_blend_paint": "1",
+   "nds_paint_second": "1",
    "nds_bg_fast": "1",
    "nds_obj_fast": "1",
    "nds_paint_skip": "1",
