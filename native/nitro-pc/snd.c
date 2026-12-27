@@ -1096,8 +1096,10 @@ static void mix(s16 *out, u32 frames) {
     if (nds_cb.audio) nds_mods_audio(out, frames);
 }
 
-/* nds_snd_db: with the right attenuation the mix is quieter; 2.8 brings it to the level of the firmware's own mix
- * (measured on the New Bark Town music against an emulator running the real ARM7 driver, same peaks) */
+/* nds_snd_db: with the right attenuation the mix is quieter; at the default volume (master 0.6) 1/0.6 gives the
+ * console's own output: a channel at full volume panned to one side comes out at its sample's size, as on the DS
+ * (SOUNDCNT master 127, the mixer's sum >> 8). 2.8 was measured once against an emulator; with the later sound fixes it
+ * was 4.5 dB above melonDS on HeartGold (New Bark Town) and Super Mario 64 DS (title menu), and loud passages clipped. */
 static float mix_level = 1.0f;
 
 static void mix_ds(s16 *out, u32 frames) {
@@ -1200,7 +1202,7 @@ void snd_fixed_frame(void) {
 
 void snd_start_output(void) {
     tables_init();
-    if (nds_snd_db) mix_level = 2.8f;
+    if (nds_snd_db) mix_level = 1.0f / 0.6f;
     for (int p = 0; p < PLAYERS; p++)
         for (int t = 0; t < 16; t++) players[p].tracks[t] = 0xFF;
     for (int t = 0; t < TRACKS; t++) tracks[t].index = (u8)t;

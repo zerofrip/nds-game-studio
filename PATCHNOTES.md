@@ -297,7 +297,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   track's number; the music then took that free track, and when the game stopped the first sound, the track went with
   it. As in the firmware, an ended track now leaves its player (`nds_snd_close`, new value, this game only). Checked on
   a New 3DS against an emulator: the music goes on for the 55 seconds recorded, same envelope (correlation 0.94).
-  It is still about 4.5 dB louder than in the emulator.
+- Pokemon HeartGold (IPKE), Pokemon Black 2 (IREO), Super Mario 64 DS (ASMP): the sound is 4.5 dB quieter, at the
+  console's level, and loud passages almost no longer clip. The mix level of `nds_snd_db` (2.8) had been measured once
+  against an emulator; after the later sound fixes the music came out 4.5 dB above melonDS (HeartGold's New Bark
+  Town, Super Mario 64 DS's title menu), and the loudest notes were cut at the top (474 and 1355 clipped samples in
+  the recordings). The level is now that of the console's own output: a channel at full volume on one side comes out
+  at its sample's size. Checked on a New 3DS: +0.1 dB and 0.0 dB from melonDS, 5 and 0 clipped samples.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
