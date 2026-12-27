@@ -677,6 +677,16 @@ static void compute_windows(const Eng *e, int y) {
     }
 }
 
+/* blend15 with the three channels side by side, 10 bits apart (31 * 16 * 2 < 1024): two products instead of six, and
+ * the same result (a channel over 31 is set to 31) - used by nds_blend_paint's lines */
+static inline u32 spread15(u32 c) { return (c & 0x1F) | (c & 0x3E0) << 5 | (c & 0x7C00) << 10; }
+static inline u16 blend15w(u16 a, u16 b, u32 eva, u32 evb) {
+    u32 s = ((spread15(a) * eva + spread15(b) * evb) >> 4) & 0x03F0FC3Fu;
+    u32 o = s & 0x02008020u;
+    s = (s | (o - (o >> 5))) & 0x01F07C1Fu;
+    return (u16)((s & 0x1F) | ((s >> 5) & 0x3E0) | ((s >> 10) & 0x7C00));
+}
+
 static inline u16 blend15(u16 a, u16 b, u32 eva, u32 evb) {
     u32 r = ((a & 31) * eva + (b & 31) * evb) >> 4;
     u32 g = (((a >> 5) & 31) * eva + ((b >> 5) & 31) * evb) >> 4;
@@ -788,8 +798,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
     int psemi = !paint && nds_semi_paint && e->paint && !((e->dispcnt >> 13) & 7) && !(bldcnt & 0x3F) && !f3d;
     u8 lay[psemi ? 256 : 1];
     int paint2 = !paint && !psemi && nds_blend_paint && e->paint && !((e->dispcnt >> 13) & 7);
-    u16 pc1[paint2 ? 256 : 1], pc2[paint2 ? 256 : 1];
-    u8 pl1[paint2 ? 256 : 1], pl2[paint2 ? 256 : 1];
+    u32 pk1[paint2 ? 256 : 1], pk2[paint2 ? 256 : 1]; /* the two top layers of a pixel: colour | layer << 16 */
     for (int y = y0; y < y1; y++) {
         u32 cnts[4], prio[4];
         int on[4];
@@ -861,23 +870,25 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
         }
         compute_windows(e, y);
         if (paint2) {
-            for (int x = 0; x < 256; x++) { pc1[x] = pc2[x] = backdrop; pl1[x] = pl2[x] = 5; }
+            u32 bd = backdrop | 5u << 16;
+            for (int x = 0; x < 256; x++) pk1[x] = pk2[x] = bd;
             for (int p = 3; p >= 0; p--) {
                 for (int n = 3; n >= 0; n--) {
                     if (!on[n] || prio[n] != (u32)p) continue;
                     const u16 *bg = L->bg[n];
+                    u32 tag = (u32)n << 16;
                     for (int x = 0; x < 256; x++) {
-                        u16 c = bg[x];
+                        u32 c = bg[x];
                         if (c == NOPIX) continue;
-                        pc2[x] = pc1[x]; pl2[x] = pl1[x];
-                        pc1[x] = c; pl1[x] = (u8)n;
+                        pk2[x] = pk1[x];
+                        pk1[x] = c | tag;
                     }
                 }
                 if ((L->oprio >> p) & 1)
                     for (int x = 0; x < 256; x++)
                         if (L->obj[x] != NOPIX && L->prio[x] == p) {
-                            pc2[x] = pc1[x]; pl2[x] = pl1[x];
-                            pc1[x] = L->obj[x]; pl1[x] = 4;
+                            pk2[x] = pk1[x];
+                            pk1[x] = L->obj[x] | 4u << 16;
                         }
             }
         }
@@ -893,7 +904,8 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
             u32 mask = L->mask[x];
             int found = 0;
             if (paint2) {
-                c1 = pc1[x]; c2 = pc2[x]; l1 = pl1[x]; l2 = pl2[x];
+                u32 k1 = pk1[x], k2 = pk2[x];
+                c1 = (u16)k1; c2 = (u16)k2; l1 = (int)(k1 >> 16); l2 = (int)(k2 >> 16);
                 goto picked;
             }
             u32 op = L->obj[x] != NOPIX && (mask & 16) ? L->prio[x] : 4; /* 4: no object, or already taken */
@@ -932,7 +944,7 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
                 continue;
             }
             u16 col = c1;
-            if (blends) col = blend15(c1, c2, eva, evb);
+            if (blends) col = paint2 ? blend15w(c1, c2, eva, evb) : blend15(c1, c2, eva, evb);
             else if ((mask & 32) && ((bldcnt >> l1) & 1)) {
                 if (bm == 2) col = lighten(c1, bldy);
                 else if (bm == 3) col = darken(c1, bldy);
