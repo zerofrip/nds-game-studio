@@ -882,7 +882,12 @@ static void seq_update(void) {
 }
 
 /* ------------------------------------------------------------------ alarmes (flux) */
-typedef struct { u8 active, id; u32 next, period; } Alarm;
+/* nds_snd_alarm_frac (Pokemon Black 2's title, a PCM stream refilled every 0x1000 ticks): the alarm times keep their
+ * fraction of a sample (frac, pfrac: 1/65536). Without it 0x1000 ticks are 256 samples instead of 256.31, the alarm
+ * runs 0.12 % ahead of the stream's channel (256 of its samples per alarm on the DS), and the game's writes overtake
+ * the playback: a lap of the stream buffer (31 ms) skipped now and then */
+extern const u32 nds_snd_alarm_frac;
+typedef struct { u8 active, id; u16 frac, pfrac; u32 next, period; } Alarm;
 static Alarm alarms[8];
 static u32 sample_clock;
 static volatile u32 alarm_q[32], alarm_w, alarm_r;
@@ -894,7 +899,11 @@ static void alarms_step(void) {
         Alarm *a = &alarms[i];
         if (!a->active) continue;
         if ((s32)(sample_clock - a->next) >= 0) {
-            if (a->period) a->next += a->period;
+            if (a->period) {
+                u32 f = (u32)a->frac + a->pfrac;
+                a->next += a->period + (f >> 16);
+                a->frac = (u16)f;
+            }
             else a->active = 0;
             alarm_q[alarm_w & 31] = i | ((u32)a->id << 8);
             alarm_w++;
@@ -1010,6 +1019,14 @@ void snd_command(u32 id, u32 *arg) {
         alarms[n].id = (u8)arg[3];
         alarms[n].period = TICKS_TO_SAMPLES(arg[2]);
         alarms[n].next = sample_clock + TICKS_TO_SAMPLES(arg[1]);
+        alarms[n].frac = alarms[n].pfrac = 0;
+        if (nds_snd_alarm_frac) { /* the same times in 1/65536 of a sample */
+            u64 per = ((u64)arg[2] * RATE << 16) / 523655u, first = ((u64)arg[1] * RATE << 16) / 523655u;
+            alarms[n].period = (u32)(per >> 16);
+            alarms[n].pfrac = (u16)per;
+            alarms[n].next = sample_clock + (u32)(first >> 16);
+            alarms[n].frac = (u16)first;
+        }
         alarms[n].active = 0;
         break;
     }

@@ -320,6 +320,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   one, which sent every line to the slower two-layer path (9.7 ms); with no first target only a semi-transparent object
   could blend, so a line without one is now painted layer by layer like the plain lines (5.2 ms), with the same colours
   (1,024,000 random pixels compared) (`nds_paint_second`, new value, this game only).
+- Pokemon Black 2 (IREO): the title music (Kyurem on the bottom screen) no longer skips. It is a PCM stream that the
+  game refills at each sound alarm, every 0x1000 timer ticks; the runtime rounded that to 256 samples instead of 256.31,
+  so the alarms ran 0.12 % ahead of the stream's channel and the game's writes overtook the playback: a lap of the
+  stream buffer (31 ms) was skipped every few seconds. The alarm times now keep their fraction of a sample
+  (`nds_snd_alarm_frac`, new value, this game only): the recorded title music matches melonDS sample for sample, except
+  one 7.8 ms gap in a minute (a block the game fills with silence, also there before).
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
