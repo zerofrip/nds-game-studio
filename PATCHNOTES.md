@@ -283,6 +283,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - Pokemon Black 2 (IREO): `nds_engine_share` 2 shares the other way too: in a battle engine B is done first (13 ms
   on the helper thread), and the helper then draws the pieces of engine A still left instead of waiting. Engine A
   15.1 -> 14.6 ms, 236 -> 241 frames shown per 5 s.
+- Pokemon Black 2 (IREO): the fast 2D paths made for HeartGold now serve Black 2 too: `nds_bg_fast`, `nds_obj_fast`,
+  `nds_paint_skip` and `nds_layer16`. The same pixels (on the console, 18 million background lines and 9 million
+  object lines drawn both ways, none different; bottom-screen captures equal). Battle: engine A 14.6 -> 11.0 ms,
+  241 -> 290 frames shown per 5 s.
 - Super Mario 64 DS (ASMP): the game no longer stops the console when it pauses its music. Its sound command 2 is
   PAUSE_SEQ in the launch SDK; the runtime took it for PREPARE_SEQ (with `nds_snd_launch_ids`, this game only), so
   a pause asked for a sequence at address 1, which the sound code then read. A sequence is now read at its start
