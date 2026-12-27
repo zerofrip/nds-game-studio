@@ -292,6 +292,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   clouds blends its layers: 13 to 20 ms); now as in HeartGold and Black 2: `nds_engine_split`, `nds_engine_share`
   2, `nds_blend_paint`, `nds_bg_fast`, `nds_obj_fast`, `nds_paint_skip` and `nds_layer16`. The same pixels (on the
   console, 214 million blended-layer picks, 3 million background lines and 2 million object lines drawn both ways).
+- Super Mario 64 DS (ASMP): the music of the title menu (the 3D heads on the bottom screen) plays on; it went silent
+  after about 11 seconds. A track that reached its end left the sequence, but its player kept the
+  track's number; the music then took that free track, and when the game stopped the first sound, the track went with
+  it. As in the firmware, an ended track now leaves its player (`nds_snd_close`, new value, this game only). Checked on
+  a New 3DS against an emulator: the music goes on for the 55 seconds recorded, same envelope (correlation 0.94).
+  It is still about 4.5 dB louder than in the emulator.
 - Super Mario 64 DS (ASMP): the game no longer stops the console when it pauses its music. Its sound command 2 is
   PAUSE_SEQ in the launch SDK; the runtime took it for PREPARE_SEQ (with `nds_snd_launch_ids`, this game only), so
   a pause asked for a sequence at address 1, which the sound code then read. A sequence is now read at its start

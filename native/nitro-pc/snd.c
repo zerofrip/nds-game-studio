@@ -53,6 +53,10 @@ extern const u32 nds_snd_cmds;
 /* nds_snd_random (Super Mario 64 DS): 0xA0 gives the next command a random last argument between two values (the
  * sparkle of the title screen: its pitch, volume and rests); without it the command is skipped */
 extern const u32 nds_snd_random;
+/* nds_snd_close (Super Mario 64 DS): a track that ends (0xFF, or a command it cannot play) leaves its player's slot, as
+ * in the firmware; without it the slot kept the number of a track that another player could then take, and stopping
+ * the first player stopped that track too (the title music went silent when the game stopped a sound effect) */
+extern const u32 nds_snd_close;
 
 static void tables_init(void) {
     double step = nds_snd_db ? 1.0 / 1.0115794542 : 1.0 / 1.00115794542; /* nds_snd_db: 10^(-0.1/20) */
@@ -517,6 +521,14 @@ static void track_stop(Track *tr) {
     }
 }
 
+/* nds_snd_close: the track gives up its slot in the player */
+static void track_close(Player *pl, Track *tr) {
+    track_stop(tr);
+    if (!nds_snd_close) return;
+    for (int t = 0; t < 16; t++)
+        if (pl->tracks[t] == tr->index) pl->tracks[t] = 0xFF;
+}
+
 static void track_init(Track *tr, Player *pl, int index_in_player, const u8 *pc) {
     u8 idx = tr->index;
     nds_zero(tr, sizeof(*tr));
@@ -669,7 +681,7 @@ static void track_tick(Player *pl, Track *tr) {
             }
             break;
         case 0xFE: pc += 2; break;
-        case 0xFF: track_stop(tr); tr->pc = pc; return;
+        case 0xFF: track_close(pl, tr); tr->pc = pc; return;
         default:
             if (op >= 0xB0 && op <= 0xBD) {
                 u32 n = *pc++;
@@ -730,7 +742,7 @@ static void track_tick(Player *pl, Track *tr) {
                 pc += sub >= 0xB0 && sub <= 0xBD ? 2 : 1;
             } else {
                 /* commande inconnue : piste arretee plutot que du bruit */
-                track_stop(tr);
+                track_close(pl, tr);
                 tr->pc = pc;
                 return;
             }
