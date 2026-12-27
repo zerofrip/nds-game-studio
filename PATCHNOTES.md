@@ -309,6 +309,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   by the render thread alone, while the helper thread draws engine B as on the other frames, and the GPU puts both on
   the screens (`nds_cap_gpu`, new value, this game only). The capture's blending sums two colour channels at a time
   (the same results: 86,700 cases checked).
+- Pokemon Black 2 (IREO), 3DS: the short slowdown when a battle starts is smaller: the two worst 5-second windows show
+  265 and 275 frames instead of 229 and 262 (about 290 otherwise). Its flash, fade and window frames drew engine A's
+  lines in 13 to 14 ms, by the search of each pixel through the windows; now the layers are painted only where the
+  window shows them and each pixel is finished by a loop of its own (blending choices taken once per line, brightness
+  changes with the three channels at once, empty background rows skipped): about 10 ms, with the same colours (1,024,000
+  random pixels compared, with and without windows) (`nds_blend_fast`, new value, this game only).
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

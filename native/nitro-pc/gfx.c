@@ -708,6 +708,17 @@ static inline u16 darken(u16 c, u32 evy) {
     return (u16)((r - (r * evy >> 4)) | ((g - (g * evy >> 4)) << 5) | ((b - (b * evy >> 4)) << 10));
 }
 
+/* lighten and darken with the channels 10 bits apart (spread15): one product instead of three, the same result */
+static inline u32 unspread15(u32 s) { return (s & 0x1F) | ((s >> 5) & 0x3E0) | ((s >> 10) & 0x7C00); }
+static inline u16 lightenw(u16 c, u32 evy) {
+    u32 s = spread15(c);
+    return (u16)unspread15(s + ((((0x01F07C1Fu - s) * evy) >> 4) & 0x01F07C1Fu));
+}
+static inline u16 darkenw(u16 c, u32 evy) {
+    u32 s = spread15(c);
+    return (u16)unspread15(s - (((s * evy) >> 4) & 0x01F07C1Fu));
+}
+
 /* nds_capture_3d (Zoo Tycoon DS) : capture (DISPCAPCNT) de la source A seule, 256x192, dans la banque que le mode 2 affiche ;
  * renvoie 1 pour la 3D seule (bit 24), 2 pour l'image du moteur principal (2D + 3D), 0 sinon */
 extern const u32 nds_capture_3d;
@@ -715,6 +726,11 @@ extern const u32 nds_3d_bright; /* per game (games/patches.json): brightness cha
 extern const u32 nds_paint_skip; /* per game: a background line that bg_text found empty is not painted (lines) */
 extern const u32 nds_blend_paint; /* per game (games/patches.json): the two top layers painted, without a window (lines) */
 extern const u32 nds_semi_paint; /* per game: painted lines also with second targets but no first target (lines) */
+/* nds_blend_fast (Pokemon Black 2: the flashes, fades and window wipe of the battle intro, ~10-15 ms of lines per
+ * engine): nds_blend_paint's lines also with windows - a layer is painted only where the window shows it, as the search
+ * of the other lines skips it - and finished by a loop of their own: the blending choices taken once per line, the mask
+ * read only with windows, empty background rows skipped (nds_paint_skip) - with the same colours */
+extern const u32 nds_blend_fast;
 /* nds_capture_blend (Pokemon Black 2's title, motion blur): also source A blended with source B = the displayed bank itself,
  * (A x EVA + B x EVB) / 16, done on the PC-resolution image (engine_output); returns 3 when A is the 3D alone, 4 when A is
  * the engine's image (2D + 3D) */
@@ -798,7 +814,8 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
      * such an object pixel is blended with what is painted under it when that layer is a second target */
     int psemi = !paint && nds_semi_paint && e->paint && !((e->dispcnt >> 13) & 7) && !(bldcnt & 0x3F) && !f3d;
     u8 lay[psemi ? 256 : 1];
-    int paint2 = !paint && !psemi && nds_blend_paint && e->paint && !((e->dispcnt >> 13) & 7);
+    const int win = (e->dispcnt >> 13) & 7;
+    int paint2 = !paint && !psemi && nds_blend_paint && e->paint && (!win || nds_blend_fast);
     u32 pk1[paint2 ? 256 : 1], pk2[paint2 ? 256 : 1]; /* the two top layers of a pixel: colour | layer << 16 */
     for (int y = y0; y < y1; y++) {
         u32 cnts[4], prio[4];
@@ -869,15 +886,27 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
 #endif
             continue;
         }
-        compute_windows(e, y);
+        int fast = paint2 && nds_blend_fast;
+        if (!fast || win) compute_windows(e, y);
         if (paint2) {
             u32 bd = backdrop | 5u << 16;
+            const u8 *mk = L->mask;
             for (int x = 0; x < 256; x++) pk1[x] = pk2[x] = bd;
             for (int p = 3; p >= 0; p--) {
                 for (int n = 3; n >= 0; n--) {
                     if (!on[n] || prio[n] != (u32)p) continue;
                     const u16 *bg = L->bg[n];
                     u32 tag = (u32)n << 16;
+                    if (fast && nds_paint_skip && !L->bgany[n] && !(n == 0 && f3d)) continue; /* nothing of it on this line (the 3D sets no bgany) */
+                    if (fast && win) { /* only where the window shows the layer */
+                        for (int x = 0; x < 256; x++) {
+                            u32 c = bg[x];
+                            if (c == NOPIX || !((mk[x] >> n) & 1)) continue;
+                            pk2[x] = pk1[x];
+                            pk1[x] = c | tag;
+                        }
+                        continue;
+                    }
                     for (int x = 0; x < 256; x++) {
                         u32 c = bg[x];
                         if (c == NOPIX) continue;
@@ -887,11 +916,37 @@ static void lines(const Eng *e, u32 *screen, int y0, int y1) {
                 }
                 if ((L->oprio >> p) & 1)
                     for (int x = 0; x < 256; x++)
-                        if (L->obj[x] != NOPIX && L->prio[x] == p) {
+                        if (L->obj[x] != NOPIX && L->prio[x] == p && (!fast || !win || (mk[x] & 16))) {
                             pk2[x] = pk1[x];
                             pk1[x] = L->obj[x] | 4u << 16;
                         }
             }
+        }
+        if (fast) { /* the loop below: effects where the window lets them through (everywhere without windows) */
+            const u32 first = bldcnt & 0x3F, second = (bldcnt >> 8) & 0x3F;
+            const int over3d = nds_3d_bright && (bldcnt & 1) && bm >= 2 && bldy;
+            const int brt = bm >= 2 && bldy ? (int)bm : 0;
+            const u8 *semi = L->semi, *mk = L->mask;
+            for (int x = 0; x < 256; x++) {
+                u32 k1 = pk1[x], k2 = pk2[x];
+                u32 c1 = k1 & 0xFFFF, l1 = k1 >> 16, c2 = k2 & 0xFFFF;
+                u32 eff = win ? (mk[x] >> 5) & 1 : 1;
+                if (c1 == PIX3D) {
+                    out[x] = over3d && eff ? PIXEL(bm == 2 ? 0x7FFF : 0, K_OVER, bldy) : PIXEL(c2 == PIX3D ? backdrop : c2, K_3D, 0);
+                    continue;
+                }
+                u32 t1 = (first >> l1) & eff;
+                if (((second >> (k2 >> 16)) & 1) && ((l1 == 4 && semi[x]) || (t1 && bm == 1))) {
+                    out[x] = c2 == PIX3D ? PIXEL(c1, K_OVER, eva) : blend15w((u16)c1, (u16)c2, eva, evb);
+                    continue;
+                }
+                if (t1 && brt) c1 = brt == 2 ? lightenw((u16)c1, bldy) : darkenw((u16)c1, bldy);
+                out[x] = c1;
+            }
+#ifdef __3DS__
+            if (e->tex && ((y & 7) == 7 || y == y1 - 1)) layer_rows(L, e->tex, y0, y, f3d, layer16 && !e->main);
+#endif
+            continue;
         }
         /* the shown backgrounds, by priority then number: the order in which a pixel looks for its two top layers */
         int order[4], nl = 0;
