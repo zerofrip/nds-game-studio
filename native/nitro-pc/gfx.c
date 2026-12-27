@@ -959,6 +959,12 @@ static void lines_band(void *arg, int band, int bands) {
 /* Les 256x192 pixels d'un moteur ; renvoie s'il montre la 3D */
 void gx_wait(void); /* gx3d.c */
 
+/* nds_engine_share (Pokemon HeartGold's battle: engine B takes the helper thread 23 ms, engine A and the 3D the render
+ * thread 11 ms): the helper publishes engine B's lines here once its objects are listed, and the render thread, done
+ * with its own work, takes the 8-line pieces left (share_help) with its own line buffers instead of waiting */
+extern const u32 nds_engine_share;
+static Band *volatile share_band;
+
 static int render_engine(const Eng *base, u32 *screen) {
     Eng e = *base;
     e.dispcnt = *(const u32 *)e.io;
@@ -987,7 +993,13 @@ static int render_engine(const Eng *base, u32 *screen) {
         Band b = {e, screen, 0};
         /* nds_gpu_compose: the render thread draws the lines alone - the helper thread on core 1 is held up now and then
          * (by up to 20 ms on the 3DS, waits the render thread would share) */
-        if (e.tex) lines_band(&b, e.band, 1);
+        if (e.tex && nds_engine_share && e.band == 1) { /* the helper thread's engine B (engine_job) */
+            static Band sb;
+            sb = b;
+            __sync_synchronize();
+            share_band = &sb;
+            lines_band(&sb, e.band, 1);
+        } else if (e.tex) lines_band(&b, e.band, 1);
         else gfx_parallel(lines_band, &b);
     }
     return with3d;
@@ -1019,6 +1031,14 @@ static void pool_start(BandFn fn, void *arg) {
     pool_arg = arg;
     pool_async = 1;
     for (int i = 0; i < pool_size; i++) os_event_set(pool_go[i]);
+}
+
+/* nds_engine_share: the render thread draws engine B's pieces still free, then pool_join waits for the helper's last one */
+static void share_help(void) {
+    Band *sb = share_band;
+    if (!sb || pool_size + 1 >= MAX_THREADS) return; /* not published yet: the helper draws it all */
+    __sync_synchronize();
+    lines_band(sb, pool_size + 1, 1);
 }
 
 static void pool_join(void) {
@@ -1274,6 +1294,7 @@ static void compose_first(const Eng *a, const Eng *b, s64 *pt) {
     job.e.paint = 1;
     job.e.tex = pica_layer(1);
     job.e.band = 1;
+    share_band = 0;
     pool_start(engine_job, &job);
     Eng ep = *a;
     ep.paint = 1;
@@ -1293,6 +1314,7 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
         job.e.paint = 1;
         job.e.tex = pica_layer(1);
         job.e.band = 1;
+        share_band = 0;
         pool_start(engine_job, &job);
     }
     for (int i = 0; i < 2; i++) {
@@ -1303,6 +1325,7 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
         int with3d;
         if (!i && first) with3d = first_with3d;
         else if (i && split) {
+            if (nds_engine_share) share_help();
             pool_join();
             with3d = job.with3d;
             prof_t[5] += job.time;

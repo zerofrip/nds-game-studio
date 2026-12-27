@@ -271,6 +271,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   SWAP_BUFFERS until the VBlank that hands the list over; the runtime put the commands the game sent meanwhile into
   the list being finished, which then held 600 to 1500 polygons instead of about 1000. With `nds_swap_wait` (this
   game only) those commands are kept, in a buffer of up to 256 KB, and run after the hand-over.
+- Pokemon HeartGold (IPKE): battles show 57 frames per second on the 3DS instead of 37. The bottom screen of a
+  battle blends its layers, so each pixel looked for its two top layers one by one (`nds_blend_paint`, already
+  used by Black 2, now paints them from the back: the same pixels, checked on 150 million). Engine B was then
+  drawn by the helper thread alone in 23 ms while the render thread waited 12 ms after engine A and the 3D; with
+  `nds_engine_share` (this game only) the render thread draws the pieces of engine B still left.
 - Super Mario 64 DS (ASMP): the game no longer stops the console when it pauses its music. Its sound command 2 is
   PAUSE_SEQ in the launch SDK; the runtime took it for PREPARE_SEQ (with `nds_snd_launch_ids`, this game only), so
   a pause asked for a sequence at address 1, which the sound code then read. A sequence is now read at its start
