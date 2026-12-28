@@ -104,7 +104,12 @@ static void dma_run(int i) {
     if (src < 0x01FF0000u || dst < 0x01FF0000u) {
         /* MI_StopDma lance une copie vide pour arreter le canal */
     } else if (mode == 7|| (dst >= IO + 0x400 && dst < IO + 0x600)) {
-        for (u32 k = 0; k < n; k++, src += sstep) gx_fifo_word(*(u32 *)DS(src));
+        extern const u32 nds_gx_fast;
+        if (nds_gx_fast && sstep == 4) {
+            gx_fifo_block((const u32 *)DS(src), n);
+            src += 4 * n;
+        } else
+            for (u32 k = 0; k < n; k++, src += sstep) gx_fifo_word(*(u32 *)DS(src));
     } else if (w32) {
         for (u32 k = 0; k < n; k++, src += sstep, dst += dstep) *(volatile u32 *)DS(dst) = *(volatile u32 *)DS(src);
     } else {

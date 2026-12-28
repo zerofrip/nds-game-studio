@@ -129,6 +129,7 @@ void dma_vblank(void);
 /* gx3d.c */
 void gx_write(u32 reg, u32 value);
 void gx_fifo_word(u32 value);
+void gx_fifo_block(const u32 *w, u32 n); /* nds_gx_fast: a DMA's words */
 void gx_begin_frame(void);
 u32 gx_status(void);
 const u32 *gx_render(int w, int h, int k, int margin);

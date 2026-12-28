@@ -38,6 +38,14 @@ static int use_shine;
 static int prim, prim_count;
 static Vtx prim_v[4];
 static int vp_x1, vp_y1, vp_x2 = 255, vp_y2 = 191;
+/* nds_gx_fast (Super Mario 64 DS): the 3D commands run on the game thread, inside its frame (the DS's geometry engine
+ * works beside the CPU); the game waits two VBlanks after each SWAP_BUFFERS, so a frame of more than one VBlank of
+ * work falls from 30 to 20 frames per second. Faster paths: the clip matrix in floats for the vertices (vertex), no
+ * clipping work for a polygon inside all six planes (clip_poly), the FIFO words of a DMA read in one loop
+ * (gx_fifo_block) */
+extern const u32 nds_gx_fast;
+static float clipf[16]; /* nds_gx_fast: clip / 4096^2 (rows 0-2), / 4096 (row 3) */
+static int clipf_dirty = 1;
 
 static void m_id(Mtx *m) {
     nds_zero(m, sizeof(*m));
@@ -56,7 +64,10 @@ static void m_mul(Mtx *out, const Mtx *a, const Mtx *b) {
     *out = r;
 }
 
-static void update_clip(void) { m_mul(&clip, &pos, &proj); }
+static void update_clip(void) {
+    m_mul(&clip, &pos, &proj);
+    clipf_dirty = 1;
+}
 
 static Mtx *cur_mtx(void) {
     return mtx_mode == 0 ? &proj : mtx_mode == 3 ? &tex : &pos;
@@ -90,10 +101,23 @@ static float wide_x = 1.0f; /* nds_wide (3DS, gx3d_pica.c pica_wide): 256/320, t
 static void vertex(void) {
     s32 x = cur_v[0], y = cur_v[1], z = cur_v[2];
     Vtx o;
-    o.x = ((s64)x * clip.m[0] + (s64)y * clip.m[4] + (s64)z * clip.m[8] + (s64)4096 * clip.m[12]) / (4096.0f * 4096.0f);
-    o.y = ((s64)x * clip.m[1] + (s64)y * clip.m[5] + (s64)z * clip.m[9] + (s64)4096 * clip.m[13]) / (4096.0f * 4096.0f);
-    o.z = ((s64)x * clip.m[2] + (s64)y * clip.m[6] + (s64)z * clip.m[10] + (s64)4096 * clip.m[14]) / (4096.0f * 4096.0f);
-    o.w = ((s64)x * clip.m[3] + (s64)y * clip.m[7] + (s64)z * clip.m[11] + (s64)4096 * clip.m[15]) / (4096.0f * 4096.0f);
+    if (nds_gx_fast) { /* single-precision sums instead of 64-bit ones and their conversions (library calls) */
+        if (clipf_dirty) {
+            for (int i = 0; i < 12; i++) clipf[i] = (float)clip.m[i] * (1.0f / (4096.0f * 4096.0f));
+            for (int i = 12; i < 16; i++) clipf[i] = (float)clip.m[i] * (1.0f / 4096.0f);
+            clipf_dirty = 0;
+        }
+        float fx = (float)x, fy = (float)y, fz = (float)z;
+        o.x = fx * clipf[0] + fy * clipf[4] + fz * clipf[8] + clipf[12];
+        o.y = fx * clipf[1] + fy * clipf[5] + fz * clipf[9] + clipf[13];
+        o.z = fx * clipf[2] + fy * clipf[6] + fz * clipf[10] + clipf[14];
+        o.w = fx * clipf[3] + fy * clipf[7] + fz * clipf[11] + clipf[15];
+    } else {
+        o.x = ((s64)x * clip.m[0] + (s64)y * clip.m[4] + (s64)z * clip.m[8] + (s64)4096 * clip.m[12]) / (4096.0f * 4096.0f);
+        o.y = ((s64)x * clip.m[1] + (s64)y * clip.m[5] + (s64)z * clip.m[9] + (s64)4096 * clip.m[13]) / (4096.0f * 4096.0f);
+        o.z = ((s64)x * clip.m[2] + (s64)y * clip.m[6] + (s64)z * clip.m[10] + (s64)4096 * clip.m[14]) / (4096.0f * 4096.0f);
+        o.w = ((s64)x * clip.m[3] + (s64)y * clip.m[7] + (s64)z * clip.m[11] + (s64)4096 * clip.m[15]) / (4096.0f * 4096.0f);
+    }
     o.x *= wide_x; /* the game's reads (POS_TEST, the clip matrix) are not narrowed */
     o.r = (float)c5(cur_color, 0);
     o.g = (float)c5(cur_color, 5);
@@ -169,6 +193,16 @@ static void lerp(Vtx *o, const Vtx *a, const Vtx *b, float t) {
 
 /* decoupage aux 6 plans ; a[] doit tenir 12 sommets. Rend le nombre de sommets, au plus 10, ou 0 si rien ne reste. */
 static int clip_poly(Vtx *a, int n) {
+    if (nds_gx_fast) { /* inside all six planes: the passes below would copy the same vertices six times */
+        int in = 1;
+        for (int i = 0; i < n && in; i++)
+            for (int p = 0; p < 6; p++)
+                if (plane(&a[i], p) < 0) {
+                    in = 0;
+                    break;
+                }
+        if (in) return n > 10 ? 10 : n;
+    }
     Vtx b[12];
     int na = n;
     for (int p = 0; p < 6; p++) {
@@ -311,7 +345,9 @@ static void exec(u32 cmd, const u32 *p) {
         static int tried;
         if (!tried) {
             tried = 1;
-            for (defer_cap = 65536; defer_cap >= 16384 && !(defer_buf = os_mem_alloc(0, defer_cap * 4)); defer_cap /= 2) {}
+            /* nds_gx_fast: no more than the menu's 33000 words; 256 KB, when the heap gave them, left too little for a
+             * stack the game maps later ("pile impossible" at the start, now and then) */
+            for (defer_cap = nds_gx_fast ? 33024 : 65536; defer_cap >= 16384 && !(defer_buf = os_mem_alloc(0, defer_cap * 4)); defer_cap /= 2) {}
             if (!defer_buf) nds_log("3D: no memory to hold the commands after SWAP_BUFFERS");
             else nds_log("3D: %u KB hold the commands after SWAP_BUFFERS", (unsigned)(defer_cap / 256));
         }
@@ -513,6 +549,23 @@ void gx_fifo_word(u32 value) {
     }
     pack_params[pack_have++] = value;
     pack_next();
+}
+
+/* nds_gx_fast: the words of a DMA to the FIFO, as gx_fifo_word one by one; the parameters of a command are taken
+ * from the block at once */
+void gx_fifo_block(const u32 *w, u32 n) {
+    u32 k = 0;
+    while (k < n) {
+        if (pack_left == 0) {
+            gx_fifo_word(w[k++]);
+            continue;
+        }
+        u32 need = param_count[pack_cmds & 0xFF];
+        u32 take = need - (u32)pack_have;
+        if (take > n - k) take = n - k;
+        for (u32 i = 0; i < take; i++) pack_params[pack_have++] = w[k++];
+        pack_next();
+    }
 }
 
 u32 gx_status(void) {
@@ -1489,12 +1542,19 @@ void gx_begin_frame(void) {
     swap_pending = 0;
     nds_swaps++;
     ListState *st = &list_state[build];
-    for (int i = 0; i < 4; i++) {
+    /* nds_gx_fast: the banks given to the textures and their palettes cannot be written by the CPU (on the DS they
+     * have no CPU address until VRAMCNT gives them back): with no bank changed since this list's last copy, its
+     * copy is still the same (about 2 ms of the game thread at each SWAP_BUFFERS) */
+    extern u32 vram_generation;
+    static u32 copied_at[4];
+    int same = nds_gx_fast && copied_at[build] == vram_generation + 1;
+    copied_at[build] = vram_generation + 1;
+    for (int i = 0; i < 4 && !same; i++) {
         u8 *src = vram_tex_slot(i);
         st->has_tex[i] = src != 0;
         if (src) nds_copy(st->tex[i], src, KB(128));
     }
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 6 && !same; i++) {
         u8 *src = vram_texpal_slot(i);
         st->has_pal[i] = src != 0;
         if (src) nds_copy(st->pal[i], src, KB(16));

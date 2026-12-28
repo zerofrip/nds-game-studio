@@ -76,10 +76,12 @@ static u32 map_cpu(int b, u32 mst, u32 ofs) {
 static const u8 vram_reg[9] = {0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x48, 0x49};
 
 /* la banque suit sa position CPU : son contenu est recopie quand elle change de place */
+u32 vram_generation; /* a bank changed its use (nds_gx_fast, gx3d.c gx_begin_frame) */
 void vram_cnt_changed(void) {
     for (int b = 0; b < 9; b++) {
         u8 v = REG8(IO + 0x200 + vram_reg[b]);
         if (v == bank_cnt[b]) continue;
+        vram_generation++;
         if (bank_cpu[b]) {
             nds_copy(bank_store[b], DS(bank_cpu[b]), bank_size[b]);
             nds_zero(DS(bank_cpu[b]), bank_size[b]);
@@ -1693,11 +1695,15 @@ static void render_once(void) {
 #endif
             /* the game's own pace: its frames (VBlanks) per second since the last line */
             static s64 last_t;
-            static u32 last_frame;
+            static u32 last_frame, last_swaps;
+            extern u32 nds_swaps; /* gx3d.c: the game's 3D frames (SWAP_BUFFERS) */
             s64 now = os_time_now();
-            if (last_t) nds_log("profile: game %d frames per second", (int)((s64)(snap.frame - last_frame) * os_time_freq() / (now - last_t)));
+            if (last_t)
+                nds_log("profile: game %d frames per second, %d 3D frames", (int)((s64)(snap.frame - last_frame) * os_time_freq() / (now - last_t)),
+                        (int)((s64)(nds_swaps - last_swaps) * os_time_freq() / (now - last_t)));
             last_t = now;
             last_frame = snap.frame;
+            last_swaps = nds_swaps;
             for (int i = 0; i < 6; i++) prof_t[i] = 0;
             prof_n = 0;
         }

@@ -4549,7 +4549,8 @@
    "nds_3ds_scale": "3",
    "nds_wide": "2",
    "nds_wide_cap": "1",
-   "nds_wdepth": "1"
+   "nds_wdepth": "1",
+   "nds_gx_fast": "1"
   },
   "names": {
    "0x01ffa9dc": "_ll_udiv",

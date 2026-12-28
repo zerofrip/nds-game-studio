@@ -401,6 +401,18 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   just behind it showed through. The depth is now 1 - wnear / w (wnear: the frame's smallest w), linear on the
   screen and in the same order as w. New per-game value `nds_wdepth` (1 for this game; 0 by default, other games
   unchanged).
+- 3DS, Super Mario 64 DS: less stutter in the levels. The game makes a new picture at 30 frames per second only
+  while its work for a frame stays short enough, else at 20 or 15; here the 3D commands, which the DS's geometry
+  engine runs beside the CPU, run on the game's own thread, and the castle grounds took about 25 ms a frame (20
+  frames per second). Faster paths for this game, new per-game value `nds_gx_fast` (1 for this game; 0 by default,
+  other games unchanged): the vertices with a clip matrix in floats, no clipping work for a polygon inside the
+  screen, the 3D command words of a DMA read in one loop, and the textures no longer copied again at each frame
+  while no VRAM bank has changed its use (the DS cannot write them meanwhile). The castle grounds now take about
+  20 ms and run at 30 frames per second part of the time; in a 16-minute play about a third of the time ran at 28
+  to 30, a third at 19 to 20, the heaviest scenes with many enemies at 14 to 18. The buffer for the 3D commands
+  sent after SWAP_BUFFERS (`nds_swap_wait`) now takes at most what the menu needs (129 KB): when it took 256 KB the
+  game sometimes stopped at the start ("pile impossible"). `--profile` (all games) also gives the game's 3D frames
+  per second.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
