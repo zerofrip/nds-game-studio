@@ -373,6 +373,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   frames shown in 5 s instead of 258 (the 3D about 0.5 ms more, the picture about 1 ms more); the game itself stays
   at 60 frames per second, and battles still show about 290 frames in 5 s. `--scale 2` in the arguments file goes
   back.
+- 3DS, Pokemon Black 2: the 3D is drawn at the 3DS screens' own resolution, as Super Mario 64 DS and Pokemon
+  HeartGold above (`nds_3ds_scale` 3): the routes, the battles and the title are sharper, the outlines one pixel of
+  the screen thick; the 2D is unchanged. No cost seen: the field and the battles still show about 293 to 296 frames
+  in 5 s. `--scale 2` in the arguments file goes back.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
