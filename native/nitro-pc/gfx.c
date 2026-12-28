@@ -1467,7 +1467,7 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
             Layer L = {raw[i], ep.tex, with3d, 0, layer16 && i == 1, !i ? a_raw : 0};
             /* nds_cap_gpu: engine A's picture is converted by the render thread alone, while the helper still draws
              * engine B (gfx_parallel would first wait for it) */
-            if (!i && a_raw) layer_band(&L, 0, 1);
+            if (!i && a_raw && first) layer_band(&L, 0, 1);
             else gfx_parallel(layer_band, &L);
         }
         u32 mb = *(const u16 *)(e->io + 0x6C);
@@ -1647,6 +1647,12 @@ static void render_once(void) {
         static u32 *a_img; /* nds_cap_gpu: engine A's finished picture */
         if (cap_gpu && !a_img && !(a_img = os_mem_alloc(0, FRAME_STRIDE * FRAME_ROWS * 4))) cap_gpu = 0;
         if (cap_gpu) compose_b_first(&b);
+        /* nds_cap_sharp (Pokemon Black 2's title, without nds_cap_gpu): such a frame is composed by the CPU as before,
+         * both engines in order, but engine A's finished picture is put on the screen by the GPU with the other frames'
+         * filter, instead of the nearest-pixel blit of the CPU frames (os_3ds.c) */
+        extern const u32 nds_cap_sharp;
+        int cap_sharp = !cap_gpu && nds_cap_sharp && cpu_frame && gpu_compose == 1 && k == 1 && w == 256;
+        if (cap_sharp && !a_img && !(a_img = os_mem_alloc(0, FRAME_STRIDE * FRAME_ROWS * 4))) cap_sharp = 0;
 #endif
         const u32 *color3d = gx_render(w, h, k, margin);
         prof_mark(0, &pt);
@@ -1662,6 +1668,10 @@ static void render_once(void) {
             engine_output(&as, 0, k, w, h, margin, a_img, color3d);
             prof_mark(1, &pt);
             compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt, 1, a_img);
+        } else if (cap_sharp) {
+            engine_output(&a, 0, k, w, h, margin, a_img, color3d);
+            prof_mark(1, &pt);
+            compose_gpu(&a, &b, (pow >> 15) ? 0 : 1, &pt, 0, a_img);
         } else
 #endif
         {

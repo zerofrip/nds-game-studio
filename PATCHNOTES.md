@@ -389,6 +389,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   about 2 % fewer frames shown (HeartGold 234 to 237 in 5 s instead of 240 to 243, Black 2 about 246 instead of
   250); a bottom screen that changes everywhere every frame (HeartGold's CONTINUE menu) is redone in about 3 ms and
   still shows 292 frames in 5 s. With `--profile` the log gives the time it takes.
+- 3DS, Pokemon Black 2: the title screen's Kyurem scenes look sharper. Their frames (a display capture blended into
+  the picture) are still composed by the CPU, but the finished picture now goes to the screen through the GPU with
+  the filter of the other frames (and, on the bottom screen, the Scale2x smoothing above), instead of the
+  nearest-pixel 1.25x enlargement that showed every fourth row and column twice. New per-game value `nds_cap_sharp`
+  (1 for this game; 0 by default, other games unchanged). Kyurem keeps moving; the title still shows about 217 to
+  225 frames in 5 s, the field and the battles are unchanged.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
