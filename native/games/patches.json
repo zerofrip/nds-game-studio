@@ -5403,7 +5403,7 @@
    "nds_gxfifo_irq": "1",
    "nds_tp_validity": "1",
    "nds_snd_src_check": "1",
-   "nds_3ds_scale": "2",
+   "nds_3ds_scale": "3",
    "nds_wide": "2"
   },
   "overlays": "multi",

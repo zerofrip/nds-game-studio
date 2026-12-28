@@ -366,6 +366,13 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   sharp, as before: pixel art cannot be shown pixel for pixel at that size. New mode 3 of `nds_3ds_scale` (as 2,
   with the 3D at the screens' size), this game only; `--scale 2` in the arguments file goes back. Cost: about
   0.5 ms more a frame for the picture; the game still shows 295 to 297 frames in 5 s.
+- 3DS, Pokemon HeartGold: the 3D is drawn at the 3DS screens' own resolution, as Super Mario 64 DS above
+  (`nds_3ds_scale` 3): the town, the routes and the battles are sharper, the outlines of the edge marking are one
+  pixel of the screen thick, and the 2D (menus, text boxes) is unchanged. The thin wind streaks that the game draws
+  over New Bark Town, which mostly fell between the DS pixels, now show as fine lines. Cost: on the field about 244
+  frames shown in 5 s instead of 258 (the 3D about 0.5 ms more, the picture about 1 ms more); the game itself stays
+  at 60 frames per second, and battles still show about 290 frames in 5 s. `--scale 2` in the arguments file goes
+  back.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
