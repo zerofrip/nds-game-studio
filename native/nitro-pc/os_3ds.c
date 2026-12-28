@@ -91,7 +91,8 @@ static Handle game_thread; /* the main thread, which runs the game */
 static LightEvent in_event; /* input packets waiting for present.c's input thread */
 /* nds_3ds_scale (per game; "--scale" and the number on the next line of the arguments file win): the DS picture on
  * the 3DS screens. 0: as it is, 256x192 in the middle; 1 and 2: 1.25 times as large, 320x240 (the full height, the
- * bottom screen exactly), 1 by the nearest pixel, 2 sharp (gx3d_pica.c). The touch screen follows. */
+ * bottom screen exactly), 1 by the nearest pixel, 2 sharp (gx3d_pica.c), 3 as 2 with the 3D drawn at the screens' own size.
+ * The touch screen follows. */
 extern const u32 nds_3ds_scale;
 int os_screen_scale;
 
@@ -126,7 +127,7 @@ int main(void) {
     os_screen_scale = (int)nds_3ds_scale;
     for (int i = 1; i + 1 < ac; i++)
         if (!strcmp(av[i], "--scale")) os_screen_scale = av[i + 1][0] && !av[i + 1][1] ? av[i + 1][0] - '0' : -1;
-    if (os_screen_scale < 0 || os_screen_scale > 2) os_screen_scale = 0;
+    if (os_screen_scale < 0 || os_screen_scale > 3) os_screen_scale = 0;
     launcher = threadCreate(launcher_thread, 0, 0x8000, prio - 1, 0, false); /* above the game, on its core: VBlank-paced; joined at exit */
     nds_start();
     return 3;

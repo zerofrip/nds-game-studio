@@ -360,6 +360,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   the new per-game value `nds_wide_cap` (1: a captured frame may be widened, 0 by default) lets it through. Screens
   whose 3D is on the lower screen (the title with Mario and Luigi) are not changed. No cost seen: 295 to 298 frames
   in 5 s, as before.
+- 3DS, Super Mario 64 DS: the 3D is drawn at the 3DS screens' own resolution, 400x240 on the wide top screen and
+  320x240 on a 4:3 frame or the lower screen, instead of at the DS size and then enlarged: each pixel of the 3D is
+  a pixel of the screen, and edges and textures are sharper. The 2D (text boxes, menus) stays enlarged 1.25 times
+  sharp, as before: pixel art cannot be shown pixel for pixel at that size. New mode 3 of `nds_3ds_scale` (as 2,
+  with the 3D at the screens' size), this game only; `--scale 2` in the arguments file goes back. Cost: about
+  0.5 ms more a frame for the picture; the game still shows 295 to 297 frames in 5 s.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
