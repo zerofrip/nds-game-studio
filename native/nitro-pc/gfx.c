@@ -1474,6 +1474,37 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
         scr[i].with3d = with3d;
         scr[i].bright_mode = !i && a_raw ? 0 : (int)(mb >> 14);
         scr[i].bright = !i && a_raw ? 0 : (int)(mb & 31) > 16 ? 16 : (int)(mb & 31);
+        scr[i].wide = 0;
+        if (pica_wide() && with3d && !(!i && a_raw)) {
+            /* nds_wide: the 3D across the wide top screen, unless the frame is captured or a BG lies behind the 3D
+             * (BG0; at the same priority the higher BG number is behind) */
+            u32 dc = *(const u32 *)e->io, p0 = io16(e, 8) & 3;
+            int ok = !(*(const u32 *)(e->io + 0x64) >> 31);
+            for (int n = 1; n < 4; n++)
+                if (((dc >> (8 + n)) & 1) && (io16(e, 8 + 2 * n) & 3u) >= p0) ok = 0;
+            scr[i].wide = ok;
+            u32 *side = ok ? pica_side() : 0;
+            if (side) {
+                /* the layer's edges for the sides, by row: the edge pixel where the 8 pixels at that edge are one
+                 * (a veil, a bar, a box); else the backdrop with the 3D in front (a gauge or a sprite that touches
+                 * the edge is not drawn out into a streak) */
+                u32 bd = pal16(e->pal_bg, 0), none = (rg_px[bd & 0x3FF] | b_px[bd >> 10]) & ~0xFFu;
+                const u32 *t = ep.tex;
+                for (int y = 0; y < 192; y++) {
+                    const u32 *row = t + (y >> 3) * 32 * 64;
+                    const u8 *at = tile_at + (y & 7) * 8;
+                    u32 l = row[at[0]], rr = row[31 * 64 + at[7]];
+                    int lu = 1, ru = 1;
+                    for (int x = 1; x < 8; x++) {
+                        lu &= row[at[x]] == l;
+                        ru &= row[31 * 64 + at[7 - x]] == rr;
+                    }
+                    u32 *d = side + (y >> 3) * 64;
+                    d[at[0]] = lu ? l : none;
+                    d[at[1]] = ru ? rr : none;
+                }
+            }
+        }
         prof_mark(1 + i, pt);
     }
     gx_release();

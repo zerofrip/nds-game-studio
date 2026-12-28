@@ -47,10 +47,14 @@ void pica_edge_init(unsigned mode); /* nds_gpu_edge: the buffers of the edge mar
 typedef struct {
     int with3d;                /* the engine shows the 3D (its 2D layer has pixels behind and over it) */
     int bright_mode, bright;   /* MASTER_BRIGHT: 1 brighter, 2 darker, by bright/16 */
+    int wide;                  /* nds_wide: the 3D may fill the wide top screen (no capture, no BG behind the 3D) */
 } PicaScreen;
 
+extern int pica_want_wide;     /* nds_wide, set before pica_init */
+int pica_wide(void);           /* 1: the 3D is drawn 320 DS pixels wide, gx3d.c narrows x by 256/320 */
 int pica_compose_init(void);   /* 1 if the composition can be used (once; later calls return the first answer) */
 int pica_layer16(void);          /* nds_layer16: engine 1 in an RGBA 5551 texture (gfx.c layer_row16); 0 if not composing */
+unsigned int *pica_side(void);  /* nds_wide: the wide top screen's sides for the next frame, 0 if not composed wide */
 unsigned int *pica_layer(int engine); /* the tiled 256x256 RGBA texture of engine 0 (main) or 1 (sub) for the next frame */
 void pica_release(void);       /* the 3D is submitted and stays on the GPU: no read-back */
 void pica_present(const PicaScreen *engines, int top_engine); /* both screens (engines[0] main, [1] sub), shown */

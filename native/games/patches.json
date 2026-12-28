@@ -5726,7 +5726,8 @@
    "nds_layer16": "1",
    "nds_texmtx_trans": "1",
    "nds_thread_stack": "256",
-   "nds_3ds_scale": "2"
+   "nds_3ds_scale": "2",
+   "nds_wide": "1"
   },
   "stubs": {
    "0x01ff8000": "nds_stub_return",

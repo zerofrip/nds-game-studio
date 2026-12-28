@@ -339,6 +339,14 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   to the screen, so only the edges of a DS pixel blend. The touch screen follows the larger picture. New value
   `nds_3ds_scale` (0: as before, 1: 1.25 times by the nearest pixel, 2: 1.25 times sharp), 2 for these three games;
   `--scale` and a number on the next line of the arguments file choose another one.
+- 3DS, Pokemon Black 2: the top screen in widescreen. Where the 3D fills the top screen (the field, the battles), it
+  is drawn 320 DS pixels wide instead of 256 and fills the 400 pixels of the top screen: the middle is the picture
+  the DS shows, at the same size, and on each side 32 more DS pixels of the scene appear. The 2D (text boxes, menus,
+  the battle gauges) stays in the middle, unstretched; where its edge is one colour (a text box, a bar, the veil of
+  the menu) that colour goes on to the sides. Frames that cannot be widened (a captured frame, a background behind
+  the 3D, screens without 3D) are shown 4:3 as before. New value `nds_wide`, this game only; `--wide 0` in the
+  arguments file turns it off. Cost: the field about 3 % of its frames, a battle with outlined Pokemon about 7 %
+  (about 265 frames in 5 s instead of 287), the rest of a battle almost nothing.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

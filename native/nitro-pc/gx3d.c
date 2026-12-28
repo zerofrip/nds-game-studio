@@ -85,6 +85,7 @@ static void load_cur(const Mtx *b) {
 static inline u32 c5(u32 c, int shift) { return (c >> shift) & 31; }
 
 static void emit_poly(const Vtx *in, int n);
+static float wide_x = 1.0f; /* nds_wide (3DS, gx3d_pica.c pica_wide): 256/320, the 3D drawn 320 pixels wide */
 
 static void vertex(void) {
     s32 x = cur_v[0], y = cur_v[1], z = cur_v[2];
@@ -93,6 +94,7 @@ static void vertex(void) {
     o.y = ((s64)x * clip.m[1] + (s64)y * clip.m[5] + (s64)z * clip.m[9] + (s64)4096 * clip.m[13]) / (4096.0f * 4096.0f);
     o.z = ((s64)x * clip.m[2] + (s64)y * clip.m[6] + (s64)z * clip.m[10] + (s64)4096 * clip.m[14]) / (4096.0f * 4096.0f);
     o.w = ((s64)x * clip.m[3] + (s64)y * clip.m[7] + (s64)z * clip.m[11] + (s64)4096 * clip.m[15]) / (4096.0f * 4096.0f);
+    o.x *= wide_x; /* the game's reads (POS_TEST, the clip matrix) are not narrowed */
     o.r = (float)c5(cur_color, 0);
     o.g = (float)c5(cur_color, 5);
     o.b = (float)c5(cur_color, 10);
@@ -1188,10 +1190,13 @@ static int gpu_render(const Raster *ra) {
         const char *v = 0;
         gpu_on = !(nds_arg("--gpu", &v) && v && *v == '0');
         if (nds_arg("--gpu-check", &v) && v) while (*v >= '0' && *v <= '9') gpu_check_every = gpu_check_every * 10 + *v++ - '0';
+        extern const u32 nds_wide; /* per game (games/patches.json); "--wide 0" or "--wide 1" wins */
+        pica_want_wide = (nds_arg("--wide", &v) && v ? *v == '1' : nds_wide != 0) && !gpu_check_every; /* the software drawing has no wide picture */
         if (gpu_on && !pica_init()) {
             gpu_on = 0;
             nds_log("3D: the GPU cannot be used, software drawing");
         }
+        if (gpu_on && pica_wide()) wide_x = 0.8f;
         extern const u32 nds_gpu_edge;
         if (gpu_on && nds_gpu_edge) pica_edge_init(nds_gpu_edge);
         if (gpu_on && gpu_check_every) gpu_buf = os_mem_alloc(0, MAX_W * MAX_H * 4);
