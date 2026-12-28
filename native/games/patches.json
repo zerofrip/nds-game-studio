@@ -4546,7 +4546,9 @@
    "nds_paint_skip": "1",
    "nds_layer16": "1",
    "nds_3d_bright": "1",
-   "nds_3ds_scale": "2"
+   "nds_3ds_scale": "2",
+   "nds_wide": "2",
+   "nds_wide_cap": "1"
   },
   "names": {
    "0x01ffa9dc": "_ll_udiv",

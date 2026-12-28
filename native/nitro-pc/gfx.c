@@ -1478,9 +1478,11 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
         if (pica_wide() && with3d && !(!i && a_raw)) {
             /* nds_wide: the 3D across the wide top screen, unless the frame is captured or a BG lies behind the 3D
              * (BG0; at the same priority the higher BG number is behind). Mode 2 allows BGs behind the 3D (a map that
-             * fills the screen hides them) and checks the edges below instead */
+             * fills the screen hides them) and checks the edges below instead. nds_wide_cap: a game that captures
+             * every frame without showing the capture (Super Mario 64 DS) is widened all the same */
+            extern const u32 nds_wide_cap; /* per game (games/patches.json) */
             u32 dc = *(const u32 *)e->io, p0 = io16(e, 8) & 3;
-            int ok = !(*(const u32 *)(e->io + 0x64) >> 31), behind = 0;
+            int ok = nds_wide_cap || !(*(const u32 *)(e->io + 0x64) >> 31), behind = 0;
             for (int n = 1; n < 4; n++)
                 if (((dc >> (8 + n)) & 1) && (io16(e, 8 + 2 * n) & 3u) >= p0) behind = 1;
             if (behind && pica_wide() != 2) ok = 0;

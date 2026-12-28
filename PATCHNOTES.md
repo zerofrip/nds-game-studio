@@ -354,6 +354,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   The sides of a dithered bar (two colours by turns) take the mean of the two colours. `--wide 0|1|2` in the
   arguments file chooses the mode. Black 2 (mode 1) is unchanged. Cost on the field: about 260 frames in 5 s instead
   of 287 (the 3D about 0.8 ms more, the picture about 1.8 ms more); the game itself stays at 60 frames per second.
+- 3DS, Super Mario 64 DS: the top screen in widescreen, as Pokemon HeartGold above (`nds_wide` 2): the castle
+  grounds, the intro, the letter from Peach and the pause screen fill the 400 pixels. The game turns on
+  the display capture on every frame without showing what it captures, which the rule for captured frames refused;
+  the new per-game value `nds_wide_cap` (1: a captured frame may be widened, 0 by default) lets it through. Screens
+  whose 3D is on the lower screen (the title with Mario and Luigi) are not changed. No cost seen: 295 to 298 frames
+  in 5 s, as before.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
