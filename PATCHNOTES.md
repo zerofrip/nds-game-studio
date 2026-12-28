@@ -377,6 +377,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   HeartGold above (`nds_3ds_scale` 3): the routes, the battles and the title are sharper, the outlines one pixel of
   the screen thick; the 2D is unchanged. No cost seen: the field and the battles still show about 293 to 296 frames
   in 5 s. `--scale 2` in the arguments file goes back.
+- 3DS, Pokemon Black 2: Kyurem on the title screen moves again. With `nds_cap_gpu` (the frames with a display
+  capture composed partly by the GPU) the game itself sent a new 3D picture only every 5 to 50 frames, so Kyurem
+  stood still and only jumped now and then; the value is now off for this game (the code stays). The title shows
+  about 170 to 230 frames in 5 s instead of 295, the rest of the game is unchanged.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
