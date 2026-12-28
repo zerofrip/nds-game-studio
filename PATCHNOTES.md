@@ -347,6 +347,13 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   the 3D, screens without 3D) are shown 4:3 as before. New value `nds_wide`, this game only; `--wide 0` in the
   arguments file turns it off. Cost: the field about 3 % of its frames, a battle with outlined Pokemon about 7 %
   (about 265 frames in 5 s instead of 287), the rest of a battle almost nothing.
+- 3DS, Pokemon HeartGold: the top screen in widescreen, as Pokemon Black 2 above. The town and route maps fill the
+  400 pixels, and the bar under the field menu goes on to the sides. HeartGold keeps backgrounds behind its 3D map,
+  which the Black 2 rule refused, so the game has `nds_wide` 2: a background behind the 3D is allowed, and the frame
+  stays 4:3 only where such a background shows at the left or right edge (a battle and its 2D scenery, the intro).
+  The sides of a dithered bar (two colours by turns) take the mean of the two colours. `--wide 0|1|2` in the
+  arguments file chooses the mode. Black 2 (mode 1) is unchanged. Cost on the field: about 260 frames in 5 s instead
+  of 287 (the 3D about 0.8 ms more, the picture about 1.8 ms more); the game itself stays at 60 frames per second.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

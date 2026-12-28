@@ -43,7 +43,7 @@ static u8 morton[64];
  * DS picture in columns OX..OX+255. Without nds_wide TW = AW = W and OX = 0. */
 int pica_want_wide; /* gx3d.c, before pica_init: nds_wide without --gpu-check */
 static int TW = W, AW = W, OX, wide_geo, frame_full;
-int pica_wide(void) { return wide_geo; }
+int pica_wide(void) { return wide_geo; } /* 0, else the nds_wide mode (1 or 2) */
 static void tex_wide(C3D_Tex *t);
 
 /* the state that a batch of triangles shares */
@@ -61,7 +61,7 @@ int pica_init(void) {
     if (!C3D_Init(CMDBUF)) return 0;
     extern int os_screen_scale; /* os_3ds.c: the wide 3D needs the 1.25 times larger, sharp screens */
     if (pica_want_wide && os_screen_scale == 2) {
-        wide_geo = 1, TW = 512, AW = 320, OX = 32;
+        wide_geo = pica_want_wide, TW = 512, AW = 320, OX = 32;
         nds_log("3D: %d pixels wide (nds_wide)", AW);
     }
     target = C3D_RenderTargetCreate(TW, H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);

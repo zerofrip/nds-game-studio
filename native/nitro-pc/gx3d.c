@@ -1190,8 +1190,9 @@ static int gpu_render(const Raster *ra) {
         const char *v = 0;
         gpu_on = !(nds_arg("--gpu", &v) && v && *v == '0');
         if (nds_arg("--gpu-check", &v) && v) while (*v >= '0' && *v <= '9') gpu_check_every = gpu_check_every * 10 + *v++ - '0';
-        extern const u32 nds_wide; /* per game (games/patches.json); "--wide 0" or "--wide 1" wins */
-        pica_want_wide = (nds_arg("--wide", &v) && v ? *v == '1' : nds_wide != 0) && !gpu_check_every; /* the software drawing has no wide picture */
+        extern const u32 nds_wide; /* per game (games/patches.json): 1 or 2 (gfx.c compose_gpu); "--wide 0|1|2" wins */
+        u32 wm = nds_arg("--wide", &v) && v ? (*v == '1' || *v == '2' ? (u32)(*v - '0') : 0) : nds_wide <= 2 ? nds_wide : 1;
+        pica_want_wide = gpu_check_every ? 0 : (int)wm; /* the software drawing has no wide picture */
         if (gpu_on && !pica_init()) {
             gpu_on = 0;
             nds_log("3D: the GPU cannot be used, software drawing");

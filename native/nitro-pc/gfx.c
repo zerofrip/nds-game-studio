@@ -1477,12 +1477,13 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
         scr[i].wide = 0;
         if (pica_wide() && with3d && !(!i && a_raw)) {
             /* nds_wide: the 3D across the wide top screen, unless the frame is captured or a BG lies behind the 3D
-             * (BG0; at the same priority the higher BG number is behind) */
+             * (BG0; at the same priority the higher BG number is behind). Mode 2 allows BGs behind the 3D (a map that
+             * fills the screen hides them) and checks the edges below instead */
             u32 dc = *(const u32 *)e->io, p0 = io16(e, 8) & 3;
-            int ok = !(*(const u32 *)(e->io + 0x64) >> 31);
+            int ok = !(*(const u32 *)(e->io + 0x64) >> 31), behind = 0;
             for (int n = 1; n < 4; n++)
-                if (((dc >> (8 + n)) & 1) && (io16(e, 8 + 2 * n) & 3u) >= p0) ok = 0;
-            scr[i].wide = ok;
+                if (((dc >> (8 + n)) & 1) && (io16(e, 8 + 2 * n) & 3u) >= p0) behind = 1;
+            if (behind && pica_wide() != 2) ok = 0;
             u32 *side = ok ? pica_side() : 0;
             if (side) {
                 /* the layer's edges for the sides, by row: the edge pixel where the 8 pixels at that edge are one
@@ -1499,11 +1500,29 @@ static void compose_gpu(const Eng *a, const Eng *b, int top_engine, s64 *pt, int
                         lu &= row[at[x]] == l;
                         ru &= row[31 * 64 + at[7 - x]] == rr;
                     }
+                    if (pica_wide() == 2) { /* mode 2: a dithered bar (two colours by turns, one alpha): their mean */
+                        u32 l2 = row[at[1]], r2 = row[31 * 64 + at[6]];
+                        int la = !lu && !((l ^ l2) & 0xFF), ra = !ru && !((rr ^ r2) & 0xFF);
+                        for (int x = 2; x < 8; x++) {
+                            la &= row[at[x]] == (x & 1 ? l2 : l);
+                            ra &= row[31 * 64 + at[7 - x]] == (x & 1 ? r2 : rr);
+                        }
+                        if (la) l = (l & l2) + (((l ^ l2) & 0xFEFEFEFEu) >> 1), lu = 1;
+                        if (ra) rr = (rr & r2) + (((rr ^ r2) & 0xFEFEFEFEu) >> 1), ru = 1;
+                    }
+                    if (behind) /* mode 2: a picture behind the 3D at an edge (alpha 0, not the backdrop): a 2D background
+                                 * the 3D stands on, which the sides cannot extend; the frame stays 4:3 */
+                        for (int x = 0; x < 8 && ok; x++) {
+                            u32 pl = row[at[x]], pr = row[31 * 64 + at[x]];
+                            if ((!(pl & 0xFF) && pl && pl != none) || (!(pr & 0xFF) && pr && pr != none)) ok = 0;
+                        }
+                    if (!ok) break;
                     u32 *d = side + (y >> 3) * 64;
                     d[at[0]] = lu ? l : none;
                     d[at[1]] = ru ? rr : none;
                 }
             }
+            scr[i].wide = ok;
         }
         prof_mark(1 + i, pt);
     }
