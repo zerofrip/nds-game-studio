@@ -597,6 +597,111 @@ static C3D_Tex side_tex[2]; /* [buffer], as layer_tex */
 #define Q_NAT3D 64      /* nds_3ds_scale 3: the 3D's DS picture (WP columns) on screen s, pixel for pixel */
 #define Q_NATWIDE3D 72  /* nds_3ds_scale 3, wide frame: the 3D's AP columns over the whole top screen */
 #define QUADS 76
+/* nds_smooth_2d (per game, 0 by default): 1 - the bottom screen, when it shows no 3D, is enlarged by Scale2x instead
+ * of the 2x2 copy: each DS pixel becomes four, and a corner of the four takes the colour of the two neighbours beside
+ * it when they agree (and the other two differ), so stair steps of pixel art and text become diagonals without blur.
+ * The 512x384 picture (RGBA 5551, made by the CPU from the layer) is then filtered down to the screen as the fine
+ * target is. Redone only when the layer changed. */
+extern const u32 nds_smooth_2d;
+static int smooth_on;
+static C3D_Tex smooth_tex[2]; /* [buffer], as layer_tex: 512x512, rows 0..383 used */
+static u64 smooth_hash[2][24];  /* by row of tiles, a hash of the layer each smooth_tex was made from */
+static u16 smooth_col[512];   /* the tiled index of column x in row 0 */
+
+/* the tiled index of row y, column 0, of a texture with `tiles` tiles a row */
+static inline u32 smooth_row(int y, int tiles) { return (u32)(y >> 3) * tiles * 64 + morton[(y & 7) * 8]; }
+
+static u32 smooth_rows, smooth_us, smooth_frames; /* --profile: the rows redone, the time taken */
+typedef struct { const u32 *cur; int t16, n, rows[24]; u64 *tex; } SmoothJob;
+void gfx_parallel(void (*fn)(void *arg, int band, int bands), void *arg); /* gfx.c: the render thread and the helpers */
+#define SMOOTH_BANDS 8 /* gfx.c MAX_THREADS */
+
+/* the rows of tiles job->rows[band], [band + bands]...: each row's 10 lines untiled into a small buffer, its 16 output
+ * lines made in another and copied into the texture at once (the 3DS's memory is slow for scattered writes) */
+static void smooth_band(void *arg, int band, int bands) {
+    const SmoothJob *job = arg;
+    static u16 lines_all[SMOOTH_BANDS][10][256];                                  /* lines 8 ty - 1 .. 8 ty + 8 */
+    static u64 out_all[SMOOTH_BANDS][2 * 64 * 16] __attribute__((aligned(32))); /* output tile rows 2 ty, 2 ty + 1 */
+    if (band >= SMOOTH_BANDS) return;
+    if (bands > SMOOTH_BANDS) bands = SMOOTH_BANDS;
+    u16 (*lines)[256] = lines_all[band];
+    u64 *out = out_all[band];
+    const u32 *cur = job->cur;
+    for (int k = band; k < job->n; k += bands) {
+        int ty = job->rows[k];
+        for (int i = 0; i < 10; i++) {
+            int y = ty * 8 - 1 + i;
+            y = y < 0 ? 0 : y >= H ? H - 1 : y;
+            u16 *o = lines[i];
+            if (job->t16) {
+                const u16 *d = (const u16 *)cur + smooth_row(y, 32);
+                for (int x = 0; x < W; x++) o[x] = d[smooth_col[x]];
+            } else { /* bytes A, B, G, R: 5 bits of each colour, alpha 1 (a screen without the 3D is solid) */
+                const u32 *d = cur + smooth_row(y, 32);
+                for (int x = 0; x < W; x++) {
+                    u32 c = d[smooth_col[x]];
+                    o[x] = (u16)((c >> 27) << 11 | ((c >> 19) & 31) << 6 | ((c >> 11) & 31) << 1 | 1);
+                }
+            }
+        }
+        /* a DS pixel (x, y) gives the 2x2 block (2x, 2y) of the 512-wide texture: in Morton order its four texels
+         * are consecutive, in tile (x >> 2, y >> 2) of the 2x2 tiles of DS tile (x >> 3, y >> 3), at 4 * morton(x & 3, y & 3) */
+        for (int r = 0; r < 8; r++) {
+            const u16 *up = lines[r], *cu = lines[r + 1], *dn = lines[r + 2];
+            u64 *row = out + (r >> 2) * 64 * 16 + morton[(r & 3) * 8];
+            for (int x = 0; x < W; x++) {
+                u16 b2 = up[x], d = cu[x ? x - 1 : x], e = cu[x], f = cu[x + 1 < W ? x + 1 : x], h = dn[x];
+                u64 q = e * 0x0001000100010001ull;
+                if (b2 != h && d != f) { /* texels: (0,0) (1,0) (0,1) (1,1) */
+                    u64 p0 = d == b2 ? d : e, p1 = b2 == f ? f : e, p2 = d == h ? d : e, p3 = h == f ? f : e;
+                    q = p0 | p1 << 16 | p2 << 32 | p3 << 48;
+                }
+                row[(x >> 2) * 16 + morton[x & 3]] = q;
+            }
+        }
+        memcpy(job->tex + ty * 2 * 64 * 16, out, sizeof out_all[0]);
+    }
+}
+
+typedef struct { const u32 *cur; int row_words; u32 t16; u64 *hash; int *changed; } SmoothHash;
+
+/* the hashes of the rows of tiles band, band + bands...: changed when not the one kept */
+static void smooth_hash_band(void *arg, int band, int bands) {
+    const SmoothHash *j = arg;
+    for (int ty = band; ty < 24; ty += bands) {
+        const u32 *w = j->cur + ty * j->row_words;
+        u32 h1 = 0x9E3779B9u ^ j->t16, h2 = 0;
+        for (int i = 0; i < j->row_words; i += 4) {
+            h1 = (h1 ^ w[i]) * 0x01000193u + w[i + 1];
+            h2 = (h2 + w[i + 2]) * 0x2C1B3C6Du ^ w[i + 3];
+        }
+        u64 h = (u64)h1 << 32 | h2;
+        j->changed[ty] = h != j->hash[ty];
+        j->hash[ty] = h;
+    }
+}
+
+/* smooth_tex[b] from the engine's layer texture, redone by rows of tiles: a row of 8 lines whose layer differs from
+ * the one smooth_tex[b] was made from (a hash of each row, smooth_hash[b]), and the rows above and below it (Scale2x
+ * reads one line beyond), shared out by smooth_band. 0 when nothing changed */
+static int smooth_make(const C3D_Tex *L, int b) {
+    const int t16 = L->fmt == GPU_RGBA5551, row_words = 32 * 64 * (t16 ? 2 : 4) / 4;
+    const u32 *cur = L->data;
+    u64 t_start = svcGetSystemTick();
+    int changed[24], any = 0;
+    SmoothHash sh = {cur, row_words, (u32)t16, smooth_hash[b], changed};
+    gfx_parallel(smooth_hash_band, &sh); /* the hashes too are shared out */
+    for (int ty = 0; ty < 24; ty++) any |= changed[ty];
+    smooth_frames++;
+    if (!any) return 0;
+    SmoothJob job = {cur, t16, 0, {0}, smooth_tex[b].data};
+    for (int ty = 0; ty < 24; ty++)
+        if (changed[ty] || (ty && changed[ty - 1]) || (ty < 23 && changed[ty + 1])) job.rows[job.n++] = ty;
+    smooth_rows += (u32)job.n;
+    gfx_parallel(smooth_band, &job); /* the render thread and the helper threads, a row each in turn */
+    smooth_us += (u32)((svcGetSystemTick() - t_start) / (SYSCLOCK_ARM11 / 1000000));
+    return 1;
+}
 
 static void tex_alias(C3D_Tex *t, void *data) {
     memset(t, 0, sizeof *t);
@@ -635,6 +740,14 @@ static void quad_screen(GVtx *q, int s, float x0, float w, float y0, float h, fl
         C3D_FVec p = Mtx_MultiplyFVec4(&proj, FVec4_New(x0 + corner[i][0] * w, y0 + corner[i][1] * h, 0.5f, 1.0f));
         q[i] = (GVtx){p.x, p.y, p.z, p.w, 1, 1, 1, 1, corner[i][0] ? u1 : u0, corner[i][1] ? v1 : v0};
     }
+}
+
+/* --profile (gfx.c): nds_smooth_2d's cost since the last line */
+void pica_smooth_report(void) {
+    if (!smooth_frames) return;
+    nds_log("profile: bottom screen smoothed in %u us a frame, %u rows of tiles redone in %u frames", (unsigned)(smooth_us / smooth_frames),
+            (unsigned)smooth_rows, (unsigned)smooth_frames);
+    smooth_us = smooth_rows = smooth_frames = 0;
 }
 
 int pica_compose_init(void) {
@@ -681,6 +794,23 @@ int pica_compose_init(void) {
         wide_top = fine && wide_geo;
     }
     if (scale) nds_log("3DS screens: the picture 1.25 times as large, %s", fine ? "sharp" : "the nearest pixel");
+    if (nds_smooth_2d == 1 && fine) {
+        for (int b = 0; b < 2; b++) {
+            memset(smooth_hash[b], 0xA5, sizeof smooth_hash[b]); /* no row matches: all made the first time */
+            void *mem = linearAlloc(512 * 512 * 2);
+            if (mem) memset(mem, 0, 512 * 512 * 2);
+            tex_alias(&smooth_tex[b], mem);
+            smooth_tex[b].fmt = GPU_RGBA5551;
+            smooth_tex[b].width = 512;
+            smooth_tex[b].height = 512;
+            smooth_tex[b].size = 512 * 512 * 2;
+            smooth_tex[b].param = GPU_TEXTURE_MODE(GPU_TEX_2D) | GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
+                                  GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
+        }
+        smooth_on = smooth_tex[0].data && smooth_tex[1].data;
+        for (int x = 0; x < 512; x++) smooth_col[x] = (u16)((x >> 3) * 64 + morton[x & 7]);
+        nds_log(smooth_on ? "3DS screens: the bottom screen's 2D smoothed (nds_smooth_2d)" : "3DS screens: no memory for nds_smooth_2d");
+    }
     if (native && !fine) { /* the 3D at the screens' size is composed with the fine targets only: the CPU composes */
         nds_log("3DS screens: the 3D at the screens' size needs the fine targets, no composition by the GPU");
         return 0;
@@ -827,6 +957,17 @@ void pica_present(const PicaScreen *engines, int top_engine) {
         const PicaScreen *p = &engines[e];
         C3D_Tex *layer = &layer_tex[layer_buf][e];
         const int wide = !s && wide_top && p->wide && p->with3d && frame_full;
+        if (s == 1 && smooth_on && !p->with3d) { /* nds_smooth_2d: the Scale2x picture filtered down to the screen */
+            if (smooth_make(layer, layer_buf)) svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)smooth_tex[layer_buf].data, 512 * 2 * H * 2);
+            C3D_RenderTargetClear(screen_target[s], C3D_CLEAR_ALL, 0x000000FF, 0);
+            C3D_FrameDrawOn(screen_target[s]);
+            pass(Q_SCREEN + 4, &smooth_tex[layer_buf], 0, 0, GPU_ALWAYS);
+            if ((p->bright_mode == 1 || p->bright_mode == 2) && p->bright) {
+                u32 a = p->bright >= 16 ? 255 : (u32)p->bright * 16;
+                pass(Q_SCREEN + 4, 0, a << 24 | (p->bright_mode == 1 ? 0xFFFFFF : 0), 1, GPU_ALWAYS);
+            }
+            continue;
+        }
         C3D_RenderTarget *dst = fine ? coarse_target[s] : screen_target[s];
         const int ql = (fine ? Q_LAYER : Q_SCREEN) + s * 4, q3 = (fine ? Q_3D : Q_SCREEN3D) + s * 4, qc = (fine ? Q_FULL : Q_SCREEN) + s * 4;
         C3D_RenderTargetClear(dst, C3D_CLEAR_ALL, 0x000000FF, 0);

@@ -381,6 +381,14 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   capture composed partly by the GPU) the game itself sent a new 3D picture only every 5 to 50 frames, so Kyurem
   stood still and only jumped now and then; the value is now off for this game (the code stays). The title shows
   about 170 to 230 frames in 5 s instead of 295, the rest of the game is unchanged.
+- 3DS, Pokemon HeartGold and Pokemon Black 2: the bottom screen's 2D (menus, text, buttons) is smoothed: each DS
+  pixel is enlarged with Scale2x, which turns the stair steps of round shapes and diagonal lines into smooth edges
+  without blurring them, before the picture is filtered down to the screen as before. New per-game value
+  `nds_smooth_2d` (1: the bottom screen when it shows no 3D; 0 by default, other games unchanged). Only the rows of
+  the screen that changed are redone, shared between the render thread and the helper thread. Cost: on the field
+  about 2 % fewer frames shown (HeartGold 234 to 237 in 5 s instead of 240 to 243, Black 2 about 246 instead of
+  250); a bottom screen that changes everywhere every frame (HeartGold's CONTINUE menu) is redone in about 3 ms and
+  still shows 292 frames in 5 s. With `--profile` the log gives the time it takes.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

@@ -1677,6 +1677,10 @@ static void render_once(void) {
             nds_log("profile: 3D %d us, engine A %d us, engine B %d us, flip %d us, 2D lines A %d us B %d us (%u frames)", (int)(prof_t[0] / us / prof_n),
                     (int)(prof_t[1] / us / prof_n), (int)(prof_t[2] / us / prof_n), (int)(prof_t[3] / us / prof_n),
                     (int)(prof_t[4] / us / prof_n), (int)(prof_t[5] / us / prof_n), prof_n);
+#ifdef __3DS__
+            extern void pica_smooth_report(void);
+            pica_smooth_report();
+#endif
             /* the game's own pace: its frames (VBlanks) per second since the last line */
             static s64 last_t;
             static u32 last_frame;
