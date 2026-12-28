@@ -77,7 +77,20 @@ static const u8 vram_reg[9] = {0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x48, 0
 
 /* la banque suit sa position CPU : son contenu est recopie quand elle change de place */
 u32 vram_generation; /* a bank changed its use (nds_gx_fast, gx3d.c gx_begin_frame) */
+/* nds_capture_vram (Pokemon Black 2: the door wipe): a display capture that is not shown goes into its
+ * VRAM bank, written by the render thread (capv_write) wherever the bank is mapped at that moment; the bank must not
+ * move meanwhile */
+extern const u32 nds_capture_vram;
+static volatile long capv_lock;
+static void capv_take(void) { if (nds_capture_vram) while (__sync_lock_test_and_set(&capv_lock, 1)) os_yield(); }
+static void capv_give(void) { if (nds_capture_vram) __sync_lock_release(&capv_lock); }
+static void vram_moves(void);
 void vram_cnt_changed(void) {
+    capv_take();
+    vram_moves();
+    capv_give();
+}
+static void vram_moves(void) {
     for (int b = 0; b < 9; b++) {
         u8 v = REG8(IO + 0x200 + vram_reg[b]);
         if (v == bank_cnt[b]) continue;
@@ -117,6 +130,7 @@ typedef struct {
     u8 has_bgext_a[4], has_objext_a, has_bgext_b[4], has_objext_b;
     u8 lcdc[4][KB(128)];
     u32 frame;
+    u32 capv_seq; /* nds_capture_vram: the captures written into VRAM when this copy was taken */
 } Snapshot;
 /* two with nds_gpu_compose (snap_hand_over): the game fills one while the render thread draws the other */
 #ifdef __3DS__
@@ -130,6 +144,11 @@ static int snap_cur; /* the one the render thread draws */
 #define snap (snap_buf[snap_cur])
 static volatile int worker_busy;
 static OsEvent worker_event;
+/* nds_capture_vram: the capture asked for (game thread), the last one written (render thread) */
+static volatile u32 capv_req, capv_reg, capv_seq;
+static int capv_now, capv_bank, capv_w, capv_h;
+static u32 capv_ofs;
+static u16 capv_pix[256 * 192];
 
 /* The 16 KB pages of a DS VRAM area that a bank occupies now. The others hold zeros in DS memory (vram_cnt_changed
  * zeroes a bank's place when it leaves), so the snapshot copies only these: about half of the 1 MB on the 3DS, where
@@ -158,6 +177,7 @@ static u32 had_bg_a[2], had_bg_b[2], had_obj_a[2], had_obj_b[2]; /* per snapshot
 
 static void snapshot_take(int index) {
     Snapshot *s = &snap_buf[index];
+    u32 seq = capv_seq; /* nds_capture_vram: read before the VRAM copies, so that a capture written during them is patched in */
     nds_copy(s->io, DS(IO), 0x2000);
     nds_copy(s->pal, DS(0x05000000u), 0x800);
     nds_copy(s->oam, DS(0x07000000u), 0x800);
@@ -182,6 +202,16 @@ static void snapshot_take(int index) {
         nds_copy(s->lcdc[b], bank_cpu[b] == lcdc_addr[b] ? DS(lcdc_addr[b]) : bank_store[b], KB(128));
     }
     s->frame = nds_frame;
+    if (nds_capture_vram) {
+        /* a capture on (DISPCAPCNT bit 31) into a bank that display mode 2 does not show (shown: engine_output) */
+        u32 cc = REG32(IO + 0x64), dc = REG32(IO);
+        if ((cc >> 31) && !(((dc >> 16) & 3) == 2 && ((cc >> 16) & 3) == ((dc >> 18) & 3))) {
+            capv_reg = cc;
+            __sync_synchronize();
+            capv_req = 1;
+        }
+        s->capv_seq = seq;
+    }
 }
 
 /* ------------------------------------------------------------------ une ligne 2D */
@@ -1259,6 +1289,64 @@ static void compose_band(void *arg, int band, int bands) {
     }
 }
 
+/* nds_capture_vram: the capture asked for, of source A (the engine's picture, or the 3D alone) at the DS's size, before
+ * MASTER_BRIGHT as on the DS: each DS pixel from its 2D pixel and the 3D at the middle of it, 15 bits with the alpha bit,
+ * into the bank at the write offset (the bank's 128 KB wrap). Sources B and A+B are not drawn. */
+static void capv_write(const u32 *raw, const u32 *color3d, int k, int w, int margin) {
+    capv_req = 0;
+    __sync_synchronize();
+    u32 cc = capv_reg; /* after clearing the request: a request made meanwhile stays */
+    if ((cc >> 29) & 3) {
+        static int warned;
+        if (!warned) { warned = 1; nds_log("capture into VRAM: source %u is not drawn (nds_capture_vram)", (cc >> 29) & 3); }
+        return;
+    }
+    static const u16 size_w[4] = {128, 256, 256, 256}, size_h[4] = {128, 64, 128, 192};
+    int sw = size_w[(cc >> 20) & 3], sh = size_h[(cc >> 20) & 3], only3d = (cc >> 24) & 1;
+    for (int y = 0; y < sh; y++)
+        for (int x = 0; x < sw; x++) {
+            u32 p = raw[y * 256 + x], kind = (p >> 16) & 3;
+            u32 s = color3d ? color3d[(y * k + k / 2) * w + margin + x * k + k / 2] : 0, rgb, on = 1;
+            if (only3d) {
+                rgb = s & 0xFFFFFF;
+                on = (s >> 24) != 0;
+            } else {
+                rgb = rgb15(p);
+                if (kind != K_SOLID && color3d) { /* as compose_rows */
+                    u32 a = s >> 24, back = kind == K_3D ? rgb : 0;
+                    u32 scene = a >= 255 ? (s & 0xFFFFFF) : mix_rgb(s, back, a + (a >> 7));
+                    rgb = kind == K_3D ? scene : mix_rgb(rgb, scene, ((p >> 20) & 31) * 16);
+                }
+            }
+            capv_pix[y * sw + x] = (u16)((rgb >> 3 & 31) | (rgb >> 11 & 31) << 5 | (rgb >> 19 & 31) << 10 | on << 15);
+        }
+    int b = (cc >> 16) & 3;
+    u32 ofs = ((cc >> 18) & 3) * 0x8000u;
+    capv_take();
+    u8 *bank = bank_cpu[b] ? (u8 *)DS(bank_cpu[b]) : bank_store[b];
+    for (int y = 0; y < sh; y++) nds_copy(bank + ((ofs + (u32)(y * sw * 2)) & 0x1FFFF), capv_pix + y * sw, (u32)sw * 2);
+    capv_give();
+    capv_bank = b, capv_ofs = ofs, capv_w = sw, capv_h = sh;
+    __sync_synchronize();
+    capv_seq++;
+}
+
+/* nds_capture_vram: a copy taken before the last capture was written gets it in its copy of the bank (the game maps
+ * the bank for its BG the frame after the capture, before the render thread wrote it) */
+static void capv_patch(void) {
+    if (snap.capv_seq == capv_seq) return;
+    snap.capv_seq = capv_seq;
+    int b = capv_bank;
+    u8 v = snap.io[0x200 + vram_reg[b]];
+    if (!(v & 0x80)) return;
+    u32 addr = map_cpu(b, v & 7, (v >> 3) & 3);
+    u8 *dst = addr >= 0x06000000u && addr < 0x06080000u ? snap.bg_a + (addr - 0x06000000u)
+            : addr >= 0x06400000u && addr < 0x06440000u ? snap.obj_a + (addr - 0x06400000u)
+            : (v & 7) == 0 ? snap.lcdc[b] : 0;
+    if (!dst) return;
+    for (int y = 0; y < capv_h; y++) nds_copy(dst + ((capv_ofs + (u32)(y * capv_w * 2)) & 0x1FFFF), capv_pix + y * capv_w, (u32)capv_w * 2);
+}
+
 /* --profile N : every N drawn frames, the average time of each drawing stage (microseconds) */
 static s64 prof_t[6];
 static u32 prof_n, prof_every;
@@ -1303,6 +1391,10 @@ static void engine_output(const Eng *e, int index, int k, int w, int h, int marg
     Compose c = {fine, f, k, w, h, margin, with3d, color3d, out, mb >> 14, bright, 0};
     if (e->solo) compose_band(&c, 0, 1);
     else gfx_parallel(compose_band, &c);
+    if (capv_now && e->main) {
+        capv_now = 0;
+        capv_write(raw[index], with3d ? color3d : 0, k, w, margin);
+    }
     if (nds_capture_3d && e->main) {
         u32 dispcnt = *(const u32 *)e->io;
         Eng probe = *e;
@@ -1620,11 +1712,14 @@ static void render_once(void) {
         int w = ds_width * k, h = 192 * k;
         int margin = (w - 256 * k) / 2;
         present_back(&back_top, &back_bottom);
+        if (nds_capture_vram) capv_patch();
+        const int capv_frame = nds_capture_vram && capv_req; /* read once: this frame writes the capture asked for */
 #ifdef __3DS__
         /* nds_compose_switch (Pokemon Black 2, with nds_capture_3d): a frame with a display capture on, or with engine A
          * showing a VRAM bank, is composed by the CPU (engine_output keeps the captures); the others by the GPU */
         extern const u32 nds_compose_switch;
         int cpu_frame = nds_compose_switch && ((*(const u32 *)(snap.io + 0x64) >> 31) || ((*(const u32 *)snap.io >> 16) & 3) == 2);
+        if (capv_frame) cpu_frame = 1; /* capv_write needs engine A's picture and the 3D read back */
         static int last_gpu; /* the previous frame was composed by the GPU: its 3D picture was not read back */
         if (cpu_frame && last_gpu) gx_redraw();
 #endif
@@ -1657,6 +1752,7 @@ static void render_once(void) {
         if (cap_sharp && !a_img && !(a_img = os_mem_alloc(0, FRAME_STRIDE * FRAME_ROWS * 4))) cap_sharp = 0;
 #endif
         const u32 *color3d = gx_render(w, h, k, margin);
+        capv_now = capv_frame;
         prof_mark(0, &pt);
         u32 pow = *(const u16 *)(snap.io + 0x304);
         u32 *sa = (pow >> 15) ? back_top : back_bottom, *sb = (pow >> 15) ? back_bottom : back_top;

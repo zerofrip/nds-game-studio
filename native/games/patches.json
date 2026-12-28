@@ -5720,6 +5720,7 @@
    "nds_compose_switch": "1",
    "nds_cap_gpu": "0",
    "nds_cap_sharp": "1",
+   "nds_capture_vram": "1",
    "nds_blend_fast": "1",
    "nds_gpu_edge": "2",
    "nds_edge_aa": "1",

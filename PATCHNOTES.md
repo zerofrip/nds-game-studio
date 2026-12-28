@@ -413,6 +413,14 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   sent after SWAP_BUFFERS (`nds_swap_wait`) now takes at most what the menu needs (129 KB): when it took 256 KB the
   game sometimes stopped at the start ("pile impossible"). `--profile` (all games) also gives the game's 3D frames
   per second.
+- Pokemon Black 2 (IREO), 3DS: walking through a door showed a blue, then a white screen with a few stray lines for
+  some seconds instead of the door wipe. The game captures the screen once into a VRAM bank (display capture, not
+  shown), then maps that bank for its background and zooms the picture while the next room fades in; the runtime
+  kept captures only for display mode 2 and never wrote them into VRAM, so the background showed the bank's old
+  contents. New per-game value `nds_capture_vram` (1 for this game; 0 by default, other games unchanged): a capture
+  that is not shown is written into its bank at the DS's size (engine A's picture with the 3D, before the master
+  brightness, as on the DS), by the render thread, from a frame composed by the CPU; copies of the VRAM taken
+  before it was written get it too. Sources B and A+B (blended with VRAM) are not drawn yet; the log says so once.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
