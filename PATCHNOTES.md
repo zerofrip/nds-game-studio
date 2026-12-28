@@ -395,6 +395,12 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   nearest-pixel 1.25x enlargement that showed every fourth row and column twice. New per-game value `nds_cap_sharp`
   (1 for this game; 0 by default, other games unchanged). Kyurem keeps moving; the title still shows about 217 to
   225 frames in 5 s, the field and the battles are unchanged.
+- 3DS, Super Mario 64 DS: the axle under the seesaw bridge in Bob-omb Battlefield no longer shows through the
+  planks. The game draws with the w-buffer (depth from the distance w); the GPU spreads a depth linearly over the
+  screen, and w is not linear there, so inside a large polygon the depth came out farther than it is and what lay
+  just behind it showed through. The depth is now 1 - wnear / w (wnear: the frame's smallest w), linear on the
+  screen and in the same order as w. New per-game value `nds_wdepth` (1 for this game; 0 by default, other games
+  unchanged).
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

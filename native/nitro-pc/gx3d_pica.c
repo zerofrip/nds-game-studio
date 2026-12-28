@@ -32,6 +32,7 @@ static GVtx *vbo;
 static u32 *readback;
 static u32 *fence; /* 32 bytes of linear heap for queue_wait's copy */
 static int vbo_n, batch_start, wmode, cmd_full;
+static float wnear;
 void nds_log(const char *fmt, ...);
 static TexSlot texc[TEXC];
 static int texc_full, tex_dirty;
@@ -261,6 +262,7 @@ void pica_begin(const PicaFrame *f) {
     /* depth = -z/w: gx3d.c gives z/w in -1..1 (near at -1), the vertices carry -(z + w) / 2 */
     C3D_DepthMap(true, -1.0f, 0.0f);
     wmode = f->wmode;
+    wnear = f->wnear;
     if (f->blend)
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_MAX, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE);
     else
@@ -311,7 +313,7 @@ void pica_poly(const PicaPoly *p) {
         o->y = v->y;
         o->w = v->w;
         /* z mode: depth (z/w + 1) / 2; w mode: depth w / 4096, linear between the vertices */
-        o->z = wmode ? -v->w * v->w * (1.0f / 4096) : -(v->z + v->w) * 0.5f;
+        o->z = wmode ? (wnear > 0 ? wnear - v->w : -v->w * v->w * (1.0f / 4096)) : -(v->z + v->w) * 0.5f;
         o->r = v->r;
         o->g = v->g;
         o->b = v->b;

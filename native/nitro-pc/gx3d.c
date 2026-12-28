@@ -1227,6 +1227,20 @@ static int gpu_render(const Raster *ra) {
     extern const u32 nds_edge_aa;
     f.edge_aa = f.edge && nds_edge_aa && (st->disp3d & 0x10);
     f.trans_id = nds_trans_id && !f.edge;
+    /* nds_wdepth (Super Mario 64 DS): with the w-buffer, the GPU interpolates the depth linearly on the screen, and
+     * w / 4096 is not linear there: inside a large polygon the depth came out farther than it is (in
+     * the middle of the seesaw bridge's planks in Bob-omb Battlefield, which let the axle under them show through).
+     * 1 / w is linear on the screen: the depth 1 - wnear / w keeps the DS's order of w exactly at every pixel, with
+     * wnear the frame's smallest w (no vertex nearer, so none is cut) */
+    extern const u32 nds_wdepth;
+    f.wnear = 0;
+    if (nds_wdepth && f.wmode) {
+        float m = 4096.0f;
+        for (int i = 0; i < ra->n; i++)
+            for (int j = 0; j < ra->polys[i].n; j++)
+                if (ra->polys[i].v[j].w < m) m = ra->polys[i].v[j].w;
+        f.wnear = m > 1.0f / 4096 ? m : 1.0f / 4096;
+    }
     pica_begin(&f);
     int highlight = (st->disp3d >> 1) & 1;
     for (int pass = 0; pass < 2; pass++) {

@@ -24,6 +24,7 @@ typedef struct {
     unsigned int clear;            /* RGBA 8 bits, R in the low byte */
     float clear_depth;         /* 0 (near) .. 1 (far) */
     int wmode;                 /* depth from w instead of z/w (SWAP_BUFFERS bit 1) */
+    float wnear;               /* nds_wdepth with wmode: the frame's smallest w (> 0), depth 1 - wnear / w; 0: w / 4096 */
     int blend;                 /* DISP3DCNT bit 3 */
     int alpha_ref;             /* fragments with alpha <= alpha_ref (0..255) are dropped */
     int vx, vy, vw, vh;        /* viewport, y from the bottom of the 256x192 screen */
