@@ -467,6 +467,9 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   needs (`os_tcp_*`: the local wireless of `net.c` with `--net-port` / `--net-join`, and the online stages planned in
   `native/WIFI.md`). The service opens at the first use only and closes at exit. Checked on a New 3DS: connect, send
   and receive with a PC on the LAN. New plans: `native/WIFI.md`, `native/DSI.md`, `native/IR.md`.
+- Pokemon Black 2 (IREO): the game's string-to-number function (0x0208714c, `strtod(s, NULL)`) runs again. Its
+  entry in the names list called it `WM_Enable`, so the runtime put its wireless stand-in in its place; the
+  online code (overlay 11) reads numbers with it. Checked on the console: title, field, party screen.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

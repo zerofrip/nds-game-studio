@@ -5784,7 +5784,6 @@
    "0x0207f068": "PM_GetBackLight",
    "0x020839d0": "memset",
    "0x02085b50": "sprintf",
-   "0x0208714c": "WM_Enable",
    "0x0208c224": "_dadd",
    "0x0208c554": "_dsub",
    "0x0208c908": "_dmul",

@@ -40,8 +40,9 @@ The servers are not built in: arguments in `args_<code>.txt` (one per line), so 
 
 - Pokemon Black 2 (IREO) carries DWC 5.3 for TwlSDK (`TWLDWC_5_3_PATCH1_SSLGDB4`) and libVCT 1.4.1 (voice chat);
   its online code sits in overlays.
-- Pokemon Black 2's names list "WM_Enable" at 0x0208714c, but the code around it is not the WM library (floating
-  point and string helpers): the name looks wrong and is to be checked in W3 before the WM functions are replaced.
+- Pokemon Black 2's names listed "WM_Enable" at 0x0208714c, but that function is `strtod(s, NULL)` (atof), used by
+  the online overlay 11: the wrong name is removed. Its WM library is Thumb code in the main program (API ids sent
+  over PXI tag 10 from 0x020809a8), its WCM (scan, connect, DCF) is in overlay 11.
 - The PC side of the local wireless tests (W2) is melonDS (owner's decision): W2 has to speak melonDS's local
   multiplayer protocol, not the runtime-to-runtime one of `net.c`.
 - Official Nintendo Wi-Fi Connection servers are closed: W4 needs a replacement server, chosen by the user.
