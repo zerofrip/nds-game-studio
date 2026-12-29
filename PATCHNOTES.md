@@ -455,6 +455,14 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   Town) about 4 % less, Black 2's field unchanged; the frame rates stay as they were (Black 2 title 19-20, field
   14-15, HeartGold field 18-19: the rest of the game's frame decides them). Pictures checked on the console: Black
   2's title, field, door wipe and Pokemon Center, HeartGold's title and field.
+- Super Mario 64 DS (ASMP), 3DS wide picture: the objects at the sides of the wide 3D picture are drawn. The game
+  leaves out the objects outside its own 4:3 view before it draws them, so the sides showed the level without them.
+  New per-game value `nds_wide_aspect` (0x1aab for this game: 5:3 in 4.12 fixed point; 0 by default, other games
+  unchanged) and the patches.json hook `nds_hook_wide_aspect` at the start of the game's projection: when the wide
+  picture is on (GPU, `--wide` / `nds_wide`), a camera with the 4:3 aspect (0x1555) takes 5:3 instead, so the game
+  keeps the objects of the 320 pixels; a projection with that aspect (x scale = y scale / aspect, within 2 %) is then
+  drawn as it is instead of narrowed. Checked on the console: title, file select (the castle at the 320 pixels' proportions);
+  the save was not written.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

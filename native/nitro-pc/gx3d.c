@@ -50,6 +50,10 @@ static int clipf_dirty = 1;
  * is computed once after a run of matrix commands, before the next command that is not one, or at the block's end;
  * the game cannot read the registers in the middle of the block (io.c calls gx_fifo_block only with nds_gx_fast) */
 static int clip_defer, clip_pending;
+/* nds_wide_aspect (Super Mario 64 DS): the game leaves out the objects outside its own 4:3 view before it draws
+ * them, so the sides of the wide picture showed the level without them. Its cameras take this aspect instead
+ * (nds_hook_wide_aspect: 5:3, the 320 pixels), and a projection that has it is drawn as it is, not narrowed */
+static int proj_wide; /* the projection's aspect (width / height, from its first two rows) is 5:3 */
 
 static void m_id(Mtx *m) {
     nds_zero(m, sizeof(*m));
@@ -71,6 +75,12 @@ static void m_mul(Mtx *out, const Mtx *a, const Mtx *b) {
 static void update_clip(void) {
     if (clip_defer) clip_pending = 1;
     else m_mul(&clip, &pos, &proj);
+    extern const u32 nds_wide_aspect;
+    if (nds_wide_aspect && mtx_mode == 0) { /* x scale = y scale / aspect: 5:3 within 2 % */
+        s64 m0 = proj.m[0], m5 = proj.m[5];
+        s64 d = m5 * 3 - m0 * 5;
+        proj_wide = m0 > 0 && (d < 0 ? -d : d) * 50 <= m0 * 5;
+    }
     clipf_dirty = 1;
 }
 
@@ -129,7 +139,7 @@ static void vertex(void) {
         o.z = ((s64)x * clip.m[2] + (s64)y * clip.m[6] + (s64)z * clip.m[10] + (s64)4096 * clip.m[14]) / (4096.0f * 4096.0f);
         o.w = ((s64)x * clip.m[3] + (s64)y * clip.m[7] + (s64)z * clip.m[11] + (s64)4096 * clip.m[15]) / (4096.0f * 4096.0f);
     }
-    o.x *= wide_x; /* the game's reads (POS_TEST, the clip matrix) are not narrowed */
+    o.x *= proj_wide ? wide_x * 1.25f : wide_x; /* the game's reads (POS_TEST, the clip matrix) are not narrowed */
     o.r = (float)c5(cur_color, 0);
     o.g = (float)c5(cur_color, 5);
     o.b = (float)c5(cur_color, 10);
@@ -1309,6 +1319,25 @@ static int interp_midpoint(void) {
     }
     poly_count[LIST_MID] = now_n;
     return moved > now_n / 4;
+}
+
+/* nds_wide_aspect: patches.json hook at the start of the game's projection (r0: its camera, the aspect at +76) */
+void nds_hook_wide_aspect(u32 cam) {
+    extern const u32 nds_wide_aspect;
+#ifdef __3DS__
+    static int wanted = -1; /* as gpu_render decides the wide picture below */
+    if (wanted < 0) {
+        const char *v = 0;
+        extern const u32 nds_wide;
+        int gpu = !(nds_arg("--gpu", &v) && v && *v == '0'), check = nds_arg("--gpu-check", 0);
+        int wm = nds_arg("--wide", &v) && v ? (*v == '1' || *v == '2') : nds_wide != 0;
+        wanted = gpu && !check && wm;
+    }
+    u32 *aspect = (u32 *)DS(cam + 76);
+    if (wanted && nds_wide_aspect && *aspect == 0x1555) *aspect = nds_wide_aspect;
+#else
+    (void)cam;
+#endif
 }
 
 /* Dans le fil de rendu : l'image 3D a cette definition, refaite si la liste ou la definition a change. */

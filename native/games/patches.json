@@ -4550,7 +4550,8 @@
    "nds_wide": "2",
    "nds_wide_cap": "1",
    "nds_wdepth": "1",
-   "nds_gx_fast": "1"
+   "nds_gx_fast": "1",
+   "nds_wide_aspect": "0x1aab"
   },
   "names": {
    "0x01ffa9dc": "_ll_udiv",
@@ -4592,7 +4593,8 @@
   "overlays": "multi",
   "hooks": {
    "0x0205a358": "nds_hook_spin",
-   "0x0205ff08": "nds_hook_spin"
+   "0x0205ff08": "nds_hook_spin",
+   "0x0201559c": "nds_hook_wide_aspect"
   }
  },
  "ASPJ": {
