@@ -9,9 +9,15 @@ open networks), so this also works for games without a DSi mode.
 | DS layer | What the game does | Here |
 |---|---|---|
 | WM (local wireless) | parent/child, data sharing, MP | `net.c`: WM_* replaced, the data go over TCP between two runtimes (`--net-port`, `--net-join`) |
-| WCM (access point) | scan, associate (WEP), DHCP | to replace: "connected" at once, the 3DS is already on the network |
-| SOC / CPS (TCP/IP in the game) | sockets, DNS | to replace: SOC_* on the platform's TCP/UDP (`os_tcp_*`, soc:U on the 3DS) |
-| DWC (Nintendo Wi-Fi Connection) | login (HTTPS to nas), matchmaking (GameSpy), GTS | game code as it is, over the replaced sockets; the servers are chosen by a variable (below) |
+| WM infrastructure (DCF) | scan for an access point, associate, send and receive data frames | to replace: one virtual access point; the game's frames go to a small NAT in the runtime |
+| WCM, SOC / CPS, SSL | association (WEP), DHCP, TCP/IP, DNS, SSL: all game code | unchanged: the game's own stack runs over the virtual access point |
+| DWC (Nintendo Wi-Fi Connection) | login (HTTPS to nas), matchmaking (GameSpy), GTS | unchanged game code; the servers are chosen by a variable (below) |
+
+Design choice (W3): the runtime replaces the link layer, not the game's sockets. Replacing SOC/CPS would also cut out
+the game's SSL (it lives below the socket calls), and then the server would have to accept another TLS client. With
+the link layer replaced, the game speaks to the server exactly as on a DS, which is what the replacement servers
+support (melonDS does the same with libslirp). The NAT in the runtime answers DHCP and DNS (applying `--wfc-host`)
+and carries the game's TCP and UDP over the platform's sockets.
 
 ## Stages
 
@@ -19,7 +25,7 @@ open networks), so this also works for games without a DSi mode.
 |---|---|---|
 | W1 | `os_tcp_*` on the 3DS over soc:U (non-blocking, as `os_posix.c`); soc:U opened at the first use, closed by `os_exit` | done; checked on a New 3DS: connect, send and receive with a PC on the LAN |
 | W2 | `net.c` (local wireless over TCP) usable on the 3DS: `--net-port` / `--net-join` in `args_<code>.txt` | code shared with the PC; a game-level test needs two runtimes (two consoles, or a console and the PC build): user operation |
-| W3 | SOC_* / WCM_* of Pokemon Black 2 and HeartGold located and replaced (per game, `patches.json` "names") | next |
+| W3 | WM infrastructure functions (scan, connect, DCF) of Pokemon Black 2 and HeartGold located and replaced; the NAT (DHCP, DNS, TCP, UDP) over `os_tcp_*` and a new UDP pair; first target: the game's Wi-Fi connection test against a test server on the LAN | in progress |
 | W4 | the servers: host names the game asks for (nas.nintendowifi.net, the GameSpy hosts, GTS) are rewritten by a table the user sets; the certificate check the game makes on the server, per game hook when the chosen server needs it | after W3 |
 
 ## Variables (W3/W4)
@@ -34,6 +40,8 @@ The servers are not built in: arguments in `args_<code>.txt` (one per line), so 
 
 - Pokemon Black 2 (IREO) carries DWC 5.3 for TwlSDK (`TWLDWC_5_3_PATCH1_SSLGDB4`) and libVCT 1.4.1 (voice chat);
   its online code sits in overlays.
-- The game's SSL may sit below the SOC calls (CPS). If so, replacing SOC_* also replaces the SSL layer, and the
-  runtime must speak TLS itself (sslc on the 3DS) or reach a server that accepts plain HTTP. To be settled in W3.
+- Pokemon Black 2's names list "WM_Enable" at 0x0208714c, but the code around it is not the WM library (floating
+  point and string helpers): the name looks wrong and is to be checked in W3 before the WM functions are replaced.
+- The PC side of the local wireless tests (W2) is melonDS (owner's decision): W2 has to speak melonDS's local
+  multiplayer protocol, not the runtime-to-runtime one of `net.c`.
 - Official Nintendo Wi-Fi Connection servers are closed: W4 needs a replacement server, chosen by the user.
