@@ -77,6 +77,14 @@ static const u8 vram_reg[9] = {0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x48, 0
 
 /* la banque suit sa position CPU : son contenu est recopie quand elle change de place */
 u32 vram_generation; /* a bank changed its use (nds_gx_fast, gx3d.c gx_begin_frame) */
+static u32 bank_gen[9]; /* per bank: its use changed, or a capture was written into its store */
+/* nds_gx_fast: which bank store holds p, and that bank's generation (0: none); a texture slot with the same pointer
+ * and key still holds what gx_begin_frame copied (a bank given to the textures has no CPU address) */
+u32 vram_slot_key(const u8 *p) {
+    for (int b = 0; b < 9; b++)
+        if (p >= bank_store[b] && p < bank_store[b] + KB(128)) return /* every store is 128 KB (BIG above) */ (u32)(b + 1) | bank_gen[b] << 4;
+    return 0;
+}
 /* nds_capture_vram (Pokemon Black 2: the door wipe): a display capture that is not shown goes into its
  * VRAM bank, written by the render thread (capv_write) wherever the bank is mapped at that moment; the bank must not
  * move meanwhile */
@@ -95,6 +103,7 @@ static void vram_moves(void) {
         u8 v = REG8(IO + 0x200 + vram_reg[b]);
         if (v == bank_cnt[b]) continue;
         vram_generation++;
+        bank_gen[b]++;
         if (bank_cpu[b]) {
             nds_copy(bank_store[b], DS(bank_cpu[b]), bank_size[b]);
             nds_zero(DS(bank_cpu[b]), bank_size[b]);
@@ -1325,6 +1334,7 @@ static void capv_write(const u32 *raw, const u32 *color3d, int k, int w, int mar
     capv_take();
     u8 *bank = bank_cpu[b] ? (u8 *)DS(bank_cpu[b]) : bank_store[b];
     for (int y = 0; y < sh; y++) nds_copy(bank + ((ofs + (u32)(y * sw * 2)) & 0x1FFFF), capv_pix + y * sw, (u32)sw * 2);
+    bank_gen[b]++;
     capv_give();
     capv_bank = b, capv_ofs = ofs, capv_w = sw, capv_h = sh;
     __sync_synchronize();

@@ -442,6 +442,19 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `nds_gate_ret_` (arm2c.py: the gate gets r0-r3 and supplies the result) and `nds_gate_ret_dsprot_call`, used only
   for this function of this game; other games' gates are emitted as before. Checked on the console: opening the
   party screen by touch and by the buttons, and B back to the menu and the field.
+- Games with `nds_gx_fast` (Super Mario 64 DS, Pokemon Black 2, Pokemon HeartGold), 3DS: less game-thread time
+  for the 3D commands and the texture copies, with the same pictures. Measured per command on the console: on
+  Black 2's title (Kyurem) the 3D commands took about 24 ms per 3D frame with the timing (about 0.4 us a command;
+  21 ms without it), much of it the vertices (about 1.1 us each); a matrix command (MTX_SCALE: 3.6 us, MTX_RESTORE: 2.1 us) recomputed the clip matrix (64 products) each
+  time. Now: inside a DMA block to the FIFO the clip matrix is computed once after a run of matrix commands, before
+  the next command that needs it or at the block's end (the game cannot read the registers in between);
+  MTX_SCALE and MTX_TRANS change only the rows they change (same integer results); a polygon inside all six clip
+  planes goes straight into the list; at SWAP_BUFFERS only the texture and palette slots whose VRAM bank changed
+  (or got a capture) are copied again. For all games, the clipping loop no longer makes a library division per
+  edge (same results). Game-thread 3D time: Black 2's title 21 -> 19 ms per 3D frame, HeartGold's field (New Bark
+  Town) about 4 % less, Black 2's field unchanged; the frame rates stay as they were (Black 2 title 19-20, field
+  14-15, HeartGold field 18-19: the rest of the game's frame decides them). Pictures checked on the console: Black
+  2's title, field, door wipe and Pokemon Center, HeartGold's title and field.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

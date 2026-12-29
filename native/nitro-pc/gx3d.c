@@ -46,6 +46,10 @@ static int vp_x1, vp_y1, vp_x2 = 255, vp_y2 = 191;
 extern const u32 nds_gx_fast;
 static float clipf[16]; /* nds_gx_fast: clip / 4096^2 (rows 0-2), / 4096 (row 3) */
 static int clipf_dirty = 1;
+/* nds_gx_fast: inside a DMA block to the FIFO (gx_fifo_block) the clip matrix (position x projection, 64 products)
+ * is computed once after a run of matrix commands, before the next command that is not one, or at the block's end;
+ * the game cannot read the registers in the middle of the block (io.c calls gx_fifo_block only with nds_gx_fast) */
+static int clip_defer, clip_pending;
 
 static void m_id(Mtx *m) {
     nds_zero(m, sizeof(*m));
@@ -65,7 +69,8 @@ static void m_mul(Mtx *out, const Mtx *a, const Mtx *b) {
 }
 
 static void update_clip(void) {
-    m_mul(&clip, &pos, &proj);
+    if (clip_defer) clip_pending = 1;
+    else m_mul(&clip, &pos, &proj);
     clipf_dirty = 1;
 }
 
@@ -84,6 +89,12 @@ static void mul_cur(const Mtx *b) {
     m_mul(&t, b, c);
     *c = t;
     if (mtx_mode != 3) update_clip();
+}
+
+/* MTX_TRANS: row 3 of the product of the translation matrix with c */
+static void trans_rows(Mtx *c, s32 x, s32 y, s32 z) {
+    for (int j = 0; j < 4; j++)
+        c->m[12 + j] = (s32)(((s64)x * c->m[j] + (s64)y * c->m[4 + j] + (s64)z * c->m[8 + j] + (s64)4096 * c->m[12 + j]) >> 12);
 }
 
 static void load_cur(const Mtx *b) {
@@ -208,7 +219,7 @@ static int clip_poly(Vtx *a, int n) {
     for (int p = 0; p < 6; p++) {
         int nb = 0;
         for (int i = 0; i < na; i++) {
-            const Vtx *c = &a[i], *d = &a[(i + 1) % na];
+            const Vtx *c = &a[i], *d = &a[i + 1 < na ? i + 1 : 0]; /* not % na: a library division per edge */
             float pc = plane(c, p), pd = plane(d, p);
             if (pc >= 0) b[nb++] = *c;
             if ((pc >= 0) != (pd >= 0) && nb < 11) lerp(&b[nb++], c, d, pc / (pc - pd));
@@ -223,7 +234,42 @@ static int clip_poly(Vtx *a, int n) {
 
 extern const u32 nds_cull_det; /* per game (games/patches.json): the DS's front/back test, emit_poly */
 
+static int cull_drop(const Vtx *a0, const Vtx *a1, const Vtx *a2);
+static void poly_fill(Poly *q);
+
 static void emit_poly(const Vtx *in, int n) {
+    if (nds_gx_fast && !nds_cb.polygon && !interp_on()) {
+        const Vtx *v[4] = {&in[0], &in[1], &in[2], &in[n > 3 ? 3 : 2]};
+        if (prim == 2) { /* as below: every other triangle of a strip turns the other way */
+            if (strip_flip) { const Vtx *t = v[1]; v[1] = v[2]; v[2] = t; }
+            strip_flip = !strip_flip;
+        }
+        if (cull_drop(v[0], v[1], v[2])) return;
+        int inside = 1;
+        for (int i = 0; i < n && inside; i++)
+            for (int p = 0; p < 6; p++)
+                if (plane(v[i], p) < 0) {
+                    inside = 0;
+                    break;
+                }
+        Poly *q;
+        if (inside) {
+            if (poly_count[build] >= MAX_POLYS) return;
+            q = &polys[build][poly_count[build]++];
+            q->n = n;
+            for (int i = 0; i < n; i++) q->v[i] = *v[i];
+        } else {
+            Vtx a[12];
+            for (int i = 0; i < n; i++) a[i] = *v[i];
+            int na = clip_poly(a, n);
+            if (!na || poly_count[build] >= MAX_POLYS) return;
+            q = &polys[build][poly_count[build]++];
+            q->n = na;
+            for (int i = 0; i < na; i++) q->v[i] = a[i];
+        }
+        poly_fill(q);
+        return;
+    }
     Vtx a[12];
     int na = n;
     for (int i = 0; i < n; i++) a[i] = in[i];
@@ -240,25 +286,7 @@ static void emit_poly(const Vtx *in, int n) {
         strip_flip = !strip_flip;
     }
     /* face cachee */
-    if (nds_cull_det) {
-        /* the DS's test: the sign of the determinant of the first three vertices' (x, y, w), as it is - also for a
-         * polygon that reaches behind the camera (w < 0 at some vertex), where the correction below turns it the
-         * wrong way and drops it; 0 is neither side and is kept */
-        float d = a[0].w * (a[1].x * a[2].y - a[2].x * a[1].y) - a[1].w * (a[0].x * a[2].y - a[2].x * a[0].y) +
-                  a[2].w * (a[0].x * a[1].y - a[1].x * a[0].y);
-        if (d > 0 && !(cur_attr & 0x80)) return;
-        if (d < 0 && !(cur_attr & 0x40)) return;
-    } else {
-        float ax = a[1].x * a[0].w - a[0].x * a[1].w, ay = a[1].y * a[0].w - a[0].y * a[1].w;
-        float bx = a[2].x * a[0].w - a[0].x * a[2].w, by = a[2].y * a[0].w - a[0].y * a[2].w;
-        float area = ax * by - ay * bx;
-        /* signe : w peut etre negatif avant decoupage, on le compense */
-        float sign = a[0].w * a[1].w * a[2].w;
-        if (sign < 0) area = -area;
-        int front = area > 0;
-        if (front && !(cur_attr & 0x80)) return;
-        if (!front && !(cur_attr & 0x40)) return;
-    }
+    if (cull_drop(&a[0], &a[1], &a[2])) return;
     Vtx source[4];
     if (interp_on()) for (int i = 0; i < n; i++) source[i] = a[i];
     na = clip_poly(a, n);
@@ -275,6 +303,34 @@ static void emit_poly(const Vtx *in, int n) {
             q->id += source[i].id * source[i].id; /* sans ordre : une bande retourne un triangle sur deux */
         }
     }
+    poly_fill(q);
+}
+
+/* the front/back test: 1 if the polygon of these first three vertices is not drawn */
+static int cull_drop(const Vtx *a0, const Vtx *a1, const Vtx *a2) {
+    if (nds_cull_det) {
+        /* the DS's test: the sign of the determinant of the first three vertices' (x, y, w), as it is - also for a
+         * polygon that reaches behind the camera (w < 0 at some vertex), where the correction below turns it the
+         * wrong way and drops it; 0 is neither side and is kept */
+        float d = a0->w * (a1->x * a2->y - a2->x * a1->y) - a1->w * (a0->x * a2->y - a2->x * a0->y) +
+                  a2->w * (a0->x * a1->y - a1->x * a0->y);
+        if (d > 0 && !(cur_attr & 0x80)) return 1;
+        if (d < 0 && !(cur_attr & 0x40)) return 1;
+    } else {
+        float ax = a1->x * a0->w - a0->x * a1->w, ay = a1->y * a0->w - a0->y * a1->w;
+        float bx = a2->x * a0->w - a0->x * a2->w, by = a2->y * a0->w - a0->y * a2->w;
+        float area = ax * by - ay * bx;
+        /* signe : w peut etre negatif avant decoupage, on le compense */
+        float sign = a0->w * a1->w * a2->w;
+        if (sign < 0) area = -area;
+        int front = area > 0;
+        if (front && !(cur_attr & 0x80)) return 1;
+        if (!front && !(cur_attr & 0x40)) return 1;
+    }
+    return 0;
+}
+
+static void poly_fill(Poly *q) {
     q->attr = cur_attr;
     q->tex = cur_tex;
     q->pal = cur_pal;
@@ -369,7 +425,15 @@ static void exec(u32 cmd, const u32 *p) {
     exec_cmd(cmd, p);
 }
 
+static void clip_flush(void) {
+    clip_pending = 0;
+    m_mul(&clip, &pos, &proj);
+    clipf_dirty = 1;
+    write_clip_readback();
+}
+
 static void exec_cmd(u32 cmd, const u32 *p) {
+    if (clip_pending && (cmd < 0x10 || cmd > 0x1C)) clip_flush();
     switch (cmd) {
     case 0x10: mtx_mode = p[0] & 3; break;
     case 0x11:
@@ -417,7 +481,15 @@ static void exec_cmd(u32 cmd, const u32 *p) {
         mul_cur(&m);
         break;
     }
-    case 0x1B: {
+    case 0x1B:
+        if (nds_gx_fast) { /* rows 0-2 times the factors, as m_mul's single non-zero term */
+            Mtx *c = cur_mtx();
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 4; j++) c->m[i * 4 + j] = (s32)(((s64)(s32)p[i] * c->m[i * 4 + j]) >> 12);
+            if (mtx_mode != 3) update_clip();
+            break;
+        }
+        {
         /* l'echelle ne touche pas la matrice des vecteurs */
         Mtx m, t; m_id(&m);
         m.m[0] = (s32)p[0]; m.m[5] = (s32)p[1]; m.m[10] = (s32)p[2];
@@ -428,6 +500,12 @@ static void exec_cmd(u32 cmd, const u32 *p) {
         break;
     }
     case 0x1C: {
+        if (nds_gx_fast) { /* only row 3 changes */
+            if (mtx_mode == 2) trans_rows(&vec, (s32)p[0], (s32)p[1], (s32)p[2]);
+            trans_rows(cur_mtx(), (s32)p[0], (s32)p[1], (s32)p[2]);
+            if (mtx_mode != 3) update_clip();
+            break;
+        }
         Mtx m; m_id(&m);
         m.m[12] = (s32)p[0]; m.m[13] = (s32)p[1]; m.m[14] = (s32)p[2];
         mul_cur(&m);
@@ -503,7 +581,7 @@ static void exec_cmd(u32 cmd, const u32 *p) {
         break;
     }
     }
-    if (cmd >= 0x10 && cmd <= 0x1C) write_clip_readback();
+    if (cmd >= 0x10 && cmd <= 0x1C && !clip_defer) write_clip_readback();
 }
 
 /* commande isolee ecrite sur son port */
@@ -555,6 +633,7 @@ void gx_fifo_word(u32 value) {
  * from the block at once */
 void gx_fifo_block(const u32 *w, u32 n) {
     u32 k = 0;
+    clip_defer = 1;
     while (k < n) {
         if (pack_left == 0) {
             gx_fifo_word(w[k++]);
@@ -566,6 +645,8 @@ void gx_fifo_block(const u32 *w, u32 n) {
         for (u32 i = 0; i < take; i++) pack_params[pack_have++] = w[k++];
         pack_next();
     }
+    clip_defer = 0;
+    if (clip_pending) clip_flush();
 }
 
 u32 gx_status(void) {
@@ -1549,14 +1630,28 @@ void gx_begin_frame(void) {
     static u32 copied_at[4];
     int same = nds_gx_fast && copied_at[build] == vram_generation + 1;
     copied_at[build] = vram_generation + 1;
+    /* and of the others only the slots whose bank changed (vram_slot_key: the bank and its generation) */
+    extern u32 vram_slot_key(const u8 *p);
+    static const u8 *tex_from[4][4], *pal_from[4][6];
+    static u32 tex_key[4][4], pal_key[4][6];
     for (int i = 0; i < 4 && !same; i++) {
         u8 *src = vram_tex_slot(i);
         st->has_tex[i] = src != 0;
+        if (nds_gx_fast) {
+            u32 key = src ? vram_slot_key(src) : 0;
+            if (src == tex_from[build][i] && key == tex_key[build][i]) continue;
+            tex_from[build][i] = src, tex_key[build][i] = key;
+        }
         if (src) nds_copy(st->tex[i], src, KB(128));
     }
     for (int i = 0; i < 6 && !same; i++) {
         u8 *src = vram_texpal_slot(i);
         st->has_pal[i] = src != 0;
+        if (nds_gx_fast) {
+            u32 key = src ? vram_slot_key(src) : 0;
+            if (src == pal_from[build][i] && key == pal_key[build][i]) continue;
+            pal_from[build][i] = src, pal_key[build][i] = key;
+        }
         if (src) nds_copy(st->pal[i], src, KB(16));
     }
     st->disp3d = REG16(IO + 0x60);
