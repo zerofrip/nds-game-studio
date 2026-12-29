@@ -5381,6 +5381,8 @@
   "bx_local": true,
   "switch_more_bounds": true,
   "values": {
+   "nds_poll_fast": "1",
+   "nds_gx_fast": "1",
    "nds_snd_tick": "1",
    "nds_snd_alloc": "1",
    "nds_snd_db": "1",
@@ -5696,6 +5698,8 @@
   "jump_shift": true,
   "insn_exact": true,
   "values": {
+   "nds_poll_fast": "1",
+   "nds_gx_fast": "1",
    "nds_snd_tick": "1",
    "nds_snd_alloc": "1",
    "nds_snd_db": "1",

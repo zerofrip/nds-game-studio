@@ -421,6 +421,17 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   that is not shown is written into its bank at the DS's size (engine A's picture with the 3D, before the master
   brightness, as on the DS), by the render thread, from a frame composed by the CPU; copies of the VRAM taken
   before it was written get it too. Sources B and A+B (blended with VRAM) are not drawn yet; the log says so once.
+- Pokemon Black 2 (IREO), Pokemon HeartGold (IPKE), 3DS: the title and the field a little smoother. Measured on the
+  game's thread: on Black 2's title (Kyurem) the 3D commands took about 40 % of it and the game made 15 new 3D
+  pictures a second; on the field each read of the interrupt registers (IME, IE, IF: tens of thousands a second)
+  polls the hardware state; a poll took 4.6 us and makes up to three 64-bit divisions (a library call on the 3DS;
+  two took 2.15 us in a benchmark on the console).
+  New per-game value `nds_poll_fast` (1 for these games; 0 by default, other games unchanged): those sums in 32
+  bits, with the same results; and `nds_gx_fast` (the Super Mario 64 DS paths above) for these games too. Black
+  2's title now makes 19 to 20 pictures a second; its field stays at 15. HeartGold's field (New Bark Town) goes
+  from about 17 to 18-19. A faster VRAM bank switch for Black 2 (on the field the game maps a texture bank to LCDC
+  and back several times a frame, 0.8 ms each) reached 19 on the field but was left out: the game also writes the
+  LCDC addresses of banks that are not mapped there, which the DS ignores, and the room textures broke.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

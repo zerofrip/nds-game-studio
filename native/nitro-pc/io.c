@@ -189,7 +189,14 @@ void io_poll(void) {
     }
     /* ligne courante, d'apres le prochain VBlank */
     u64 to_vblank = next_vblank - now;
-    u32 back = (u32)(to_vblank * LINES / PERIOD);
+    /* nds_poll_fast (Pokemon Black 2, HeartGold): the game reads a register (IME, IE, IF) tens of thousands of times a
+     * second and each read polls here; a poll took 4.6 us on the 3DS and makes up to three 64-bit divisions below
+     * (no divide instruction, a library call each: two took 2.15 us in a benchmark on the console). to_vblank is at
+     * most a frame (PERIOD) after the VBlank above and PERIOD * LINES is below 2^28, so the same sums fit in 32 bits;
+     * larger values keep the 64-bit ones */
+    extern const u32 nds_poll_fast;
+    const int fast = nds_poll_fast && to_vblank <= 0xFFFFFFFFu / LINES;
+    u32 back = fast ? (u32)to_vblank * LINES / PERIOD : (u32)(to_vblank * LINES / PERIOD);
     u32 line = (VISIBLE + LINES - (back % LINES)) % LINES;
     /* nds_vblank_line (Pokemon Black 2): the work above (snapshot, presentation) takes milliseconds on the 3DS, so the
      * VBlank handler would read a line well past 192; the game's VBlank tasks that only run on lines 192-200 (MCSS
@@ -197,7 +204,9 @@ void io_poll(void) {
      * never more than the time-based line, and the visible lines are unchanged. */
     extern const u32 nds_vblank_line;
     if (nds_vblank_line && line >= VISIBLE && now >= vblank_raised) {
-        u64 since = (now - vblank_raised) * LINES / PERIOD;
+        u64 d = now - vblank_raised;
+        /* nds_poll_fast: a frame or more since the VBlank gives at least LINES lines, past any line here */
+        u64 since = !nds_poll_fast ? d * LINES / PERIOD : d < PERIOD ? (u32)d * LINES / PERIOD : LINES;
         if (VISIBLE + since < line) line = VISIBLE + (u32)since;
     }
     u32 target = ((stat >> 8) & 0xFF) | ((stat & 0x80) << 1);
@@ -208,7 +217,7 @@ void io_poll(void) {
     if ((stat & 0x10) && line != line_prev) io_raise(2);
     line_prev = line;
     REG16(IO + 6) = (u16)line;
-    u32 sub = (u32)(to_vblank * LINES % PERIOD);
+    u32 sub = fast ? (u32)to_vblank * LINES % PERIOD : (u32)(to_vblank * LINES % PERIOD);
     u32 s = stat & 0xFFB8;
     if (line >= VISIBLE && line < LINES - 1) s |= 1;
     if (sub * 256 / PERIOD < 56) s |= 2;
