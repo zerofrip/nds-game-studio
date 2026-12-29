@@ -463,6 +463,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   keeps the objects of the 320 pixels; a projection with that aspect (x scale = y scale / aspect, within 2 %) is then
   drawn as it is instead of narrowed. Checked on the console: title, file select (the castle at the 320 pixels' proportions);
   the save was not written.
+- 3DS, all games: TCP over the 3DS's own Wi-Fi connection (soc:U), as on the PC: what the runtime's network code
+  needs (`os_tcp_*`: the local wireless of `net.c` with `--net-port` / `--net-join`, and the online stages planned in
+  `native/WIFI.md`). The service opens at the first use only and closes at exit. Checked on a New 3DS: connect, send
+  and receive with a PC on the LAN. New plans: `native/WIFI.md`, `native/DSI.md`, `native/IR.md`.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

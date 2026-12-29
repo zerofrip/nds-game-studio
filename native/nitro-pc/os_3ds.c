@@ -20,6 +20,14 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 /* libctru's u32/s32 are (unsigned) long, nitro.h's are (unsigned) int (the same on ARM): nitro.h's names are renamed here */
 #define u8 nds_u8
@@ -398,6 +406,7 @@ int os_file_save(const char *path, const void *data, u32 size) {
 
 /* ------------------------------------------------------------------ process */
 static int audio_open;
+static int soc_state; /* soc:U (TCP, below): 0 not tried, 1 open, -1 failed */
 static volatile int launcher_stop, exiting;
 void os_exit(u32 code) {
     /* one caller only: a second one (another thread failing meanwhile) waits for the process to end */
@@ -434,6 +443,7 @@ void os_exit(u32 code) {
      * while exit() closes the services; sound only touches the runtime's memory and the DSP buffers, released by
      * ndspExit before; the render thread's GPU work is ended by pica_exit. */
     if (audio_open) ndspExit();
+    if (soc_state > 0) socExit();
     int pica_exit(void);
     if (pica_exit()) gfxExit(); /* gx3d_pica.c: the render thread uses the GPU; still busy, GSP is left to the end of the process */
     exit((int)code);
@@ -709,13 +719,78 @@ static void launcher_thread(void *arg) {
     }
 }
 
-/* ------------------------------------------------------------------ network (none) */
-u32 os_tcp_listen(u32 port) { return OS_NO_SOCKET; }
-u32 os_tcp_accept(u32 listener) { return OS_NO_SOCKET; }
-u32 os_tcp_connect(const char *host, u32 port) { return OS_NO_SOCKET; }
-void os_tcp_send(u32 s, const void *data, u32 size) {}
-int os_tcp_recv(u32 s, void *buf, u32 max) { return 0; }
-void os_tcp_close(u32 s) {}
+/* ------------------------------------------------------------------ TCP (soc:U)
+ * Over the 3DS's own Wi-Fi connection (whatever security the access point uses, WPA2 included), as os_posix.c: non-
+ * blocking sockets, the host name resolved at once. soc:U starts at the first use (a game that never talks to the
+ * network never opens it) and gets a buffer from the heap; os_exit closes it. */
+#define SOC_BUF_SIZE 0x80000
+static void *soc_buf;
+static int soc_up(void) {
+    if (!soc_state) {
+        soc_buf = memalign(0x1000, SOC_BUF_SIZE);
+        Result r = soc_buf ? socInit((uint32_t *)soc_buf, SOC_BUF_SIZE) : -1;
+        soc_state = R_SUCCEEDED(r) ? 1 : -1;
+        if (soc_state < 0) {
+            char line[64];
+            int n = snprintf(line, sizeof line, "nds2cia: socInit failed %08lx\n", (unsigned long)r);
+            os_stderr_write(line, n);
+            free(soc_buf);
+            soc_buf = 0;
+        }
+    }
+    return soc_state > 0;
+}
+
+static void tcp_setup(int s) {
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+    int on = 1;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+}
+
+u32 os_tcp_listen(u32 port) {
+    if (!soc_up()) return OS_NO_SOCKET;
+    int s = socket(AF_INET, SOCK_STREAM, IPPROTO_IP), on = 1;
+    if (s < 0) return OS_NO_SOCKET;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((u16)port), .sin_addr.s_addr = htonl(INADDR_ANY)};
+    if (bind(s, (struct sockaddr *)&at, sizeof at) || listen(s, 4)) {
+        close(s);
+        return OS_NO_SOCKET;
+    }
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+    return (u32)s;
+}
+
+u32 os_tcp_accept(u32 listener) {
+    int s = accept((int)listener, 0, 0);
+    if (s < 0) return OS_NO_SOCKET;
+    tcp_setup(s);
+    return (u32)s;
+}
+
+u32 os_tcp_connect(const char *host, u32 port) {
+    if (!soc_up()) return OS_NO_SOCKET;
+    struct addrinfo want = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found = 0;
+    if (getaddrinfo(host, 0, &want, &found) || !found) return OS_NO_SOCKET;
+    struct sockaddr_in at = *(struct sockaddr_in *)found->ai_addr;
+    freeaddrinfo(found);
+    at.sin_port = htons((u16)port);
+    int s = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+    if (s < 0) return OS_NO_SOCKET;
+    tcp_setup(s);
+    connect(s, (struct sockaddr *)&at, sizeof at);
+    return (u32)s;
+}
+
+void os_tcp_send(u32 s, const void *data, u32 size) { (void)!send((int)s, data, size, 0); }
+
+int os_tcp_recv(u32 s, void *buf, u32 max) {
+    ssize_t got = recv((int)s, buf, max, 0);
+    if (got >= 0) return (int)got;
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOTCONN || errno == EINPROGRESS || errno == EINTR ? -1 : 0;
+}
+
+void os_tcp_close(u32 s) { close((int)s); }
 
 /* ------------------------------------------------------------------ processor exceptions (none: translated mode only) */
 void os_fault_install(OsFaultFn fn) {}
