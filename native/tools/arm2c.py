@@ -1102,7 +1102,11 @@ class Lifter:
             head.append("  static void *const gs_[] = { %s0 };" % "".join("&&L%08x, " % a for a in self.gosub_labels))
         if entry in self.hooks:
             head.append("  { extern void %s(u32); %s(r0); }" % (self.hooks[entry], self.hooks[entry]))
-        if entry in self.gates:
+        if entry in self.gates and self.gates[entry].startswith("nds_gate_ret_"):
+            # a gate that supplies the skipped function's result itself (r0, r1); it gets the four argument registers
+            g = self.gates[entry]
+            head.append("  { extern u64 %s(u32, u32, u32, u32); u64 g_ = %s(r0, r1, r2, r3); r0 = (u32)g_; r1 = (u32)(g_ >> 32); %s }" % (g, g, RET))
+        elif entry in self.gates:
             head.append("  { extern int %s(u32); if (%s(r0)) %s }" % (self.gates[entry], self.gates[entry], RET))
         body = "\n".join(head) + "\n" + text + "\n  " + RET + "\n}\n"
         if pads:

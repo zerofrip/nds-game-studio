@@ -432,6 +432,16 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   from about 17 to 18-19. A faster VRAM bank switch for Black 2 (on the field the game maps a texture bank to LCDC
   and back several times a frame, 0.8 ms each) reached 19 on the field but was left out: the game also writes the
   LCDC addresses of banks that are not mapped there, which the DS ignores, and the room textures broke.
+- Pokemon Black 2 (IREO), 3DS: the touch screen works (the menu's buttons, the party screen), and leaving the
+  party screen no longer stops the game (Luma3DS exception, a read at 0x1c281c48, at the first B). Touch: the runtime
+  answers TP_RequestAutoSamplingStartAsync itself, so the game's own readers of the automatic samples (the latest
+  raw point and its index, and the wait for a raw sample) read a buffer pointer it never stored; they are now named
+  for this game and answered by the runtime, as for HeartGold. Party screen: it ends through a DS Protect function
+  that, once its check passes, calls a function of the game (free the screen's heap, return "finished"); the gate
+  that skips DS Protect skipped that call too, and the screen kept running on its freed memory. New gate kind
+  `nds_gate_ret_` (arm2c.py: the gate gets r0-r3 and supplies the result) and `nds_gate_ret_dsprot_call`, used only
+  for this function of this game; other games' gates are emitted as before. Checked on the console: opening the
+  party screen by touch and by the buttons, and B back to the menu and the field.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

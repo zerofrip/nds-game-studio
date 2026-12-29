@@ -132,6 +132,12 @@ u32 nds_stub_return(void) { return 0; }
 /* porte ("gates" de patches.json) : la fonction du jeu ne s'execute pas, par exemple une video que le runtime ne sait pas lire */
 int nds_gate_skip(u32 r0) { return 1; }
 
+/* "nds_gate_ret_" gate (arm2c.py: it supplies the skipped function's result): a DS Protect function that, once its
+ * check passes, calls the game function given in r0 with r1 and r2 and returns its result. Pokemon Black 2 (ov165,
+ * 0x021a3328) ends its party screen through one: free the screen's heap (0x17) and return "finished". Skipped by
+ * nds_gate_skip, the screen kept running on its freed memory and the game stopped (read at 0x1c281c48) at the first B. */
+u64 nds_gate_ret_dsprot_call(u32 fn, u32 a, u32 b, u32 c) { return ((Fn)nds_call_target(fn))(a, b, 0, 0); }
+
 /* OS_Terminate des assertions du jeu : autant le dire que tourner en rond sans image */
 void nds_hook_game_halt(u32 r0) {
     extern u32 nds_pc, nds_r[6];
