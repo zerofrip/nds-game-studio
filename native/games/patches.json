@@ -5920,6 +5920,11 @@
   "hooks": {
    "0x02067bd4": "nds_hook_spin"
   },
+  "twl": {
+   "names": {
+    "0x0206fab4": "hle_card_read_rom"
+   }
+  },
   "overlay_fallback": [
    337
   ]

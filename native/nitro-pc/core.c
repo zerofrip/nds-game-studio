@@ -262,6 +262,56 @@ static u32 isqrt(u32 x) {
     return r;
 }
 
+/* The DSi's BIOS adds SHA-1 (swi 0x24-0x28); the game keeps the state in a context of its own. A TwlSDK game checks every
+ * sector it reads from the card with it (native/DSI.md). The context's block function (at 0x60) is only a faster copy of
+ * the same step, so it is not called. */
+typedef struct { u32 h[5], bits_lo, bits_hi; u8 data[64]; u32 used; } Sha1;
+
+static void sha1_block(u32 *h, const u8 *p) {
+    u32 w[16], a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 16; i++, p += 4) w[i] = (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
+#define ROL(x, n) ((x) << (n) | (x) >> (32 - (n)))
+#define NEXT(i) (w[(i) & 15] = ROL(w[((i) + 13) & 15] ^ w[((i) + 8) & 15] ^ w[((i) + 2) & 15] ^ w[(i) & 15], 1))
+#define STEP(f, k, x) do { u32 t = ROL(a, 5) + (f) + e + (k) + (x); e = d; d = c; c = ROL(b, 30); b = a; a = t; } while (0)
+    for (int i = 0; i < 16; i++) STEP(d ^ (b & (c ^ d)), 0x5A827999u, w[i]);
+    for (int i = 16; i < 20; i++) STEP(d ^ (b & (c ^ d)), 0x5A827999u, NEXT(i));
+    for (int i = 20; i < 40; i++) STEP(b ^ c ^ d, 0x6ED9EBA1u, NEXT(i));
+    for (int i = 40; i < 60; i++) STEP((b & c) | (d & (b | c)), 0x8F1BBCDCu, NEXT(i));
+    for (int i = 60; i < 80; i++) STEP(b ^ c ^ d, 0xCA62C1D6u, NEXT(i));
+#undef STEP
+#undef NEXT
+#undef ROL
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+}
+
+static void sha1_init(Sha1 *c) {
+    static const u32 start[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
+    nds_copy(c->h, start, sizeof start);
+    c->bits_lo = c->bits_hi = c->used = 0;
+}
+
+static void sha1_update(Sha1 *c, const u8 *p, u32 n) {
+    u32 lo = c->bits_lo + (n << 3);
+    c->bits_hi += (n >> 29) + (lo < c->bits_lo);
+    c->bits_lo = lo;
+    while (n) {
+        if (!c->used && n >= 64) { sha1_block(c->h, p); p += 64; n -= 64; continue; }
+        u32 k = 64 - c->used < n ? 64 - c->used : n;
+        nds_copy(c->data + c->used, p, k);
+        c->used += k; p += k; n -= k;
+        if (c->used == 64) { sha1_block(c->h, c->data); c->used = 0; }
+    }
+}
+
+static void sha1_final(Sha1 *c, u8 *out) {
+    static const u8 pad[64] = {0x80};
+    u8 len[8];
+    for (int i = 0; i < 4; i++) { len[i] = (u8)(c->bits_hi >> (24 - 8 * i)); len[4 + i] = (u8)(c->bits_lo >> (24 - 8 * i)); }
+    sha1_update(c, pad, (c->used < 56 ? 56 : 120) - c->used);
+    sha1_update(c, len, 8);
+    for (int i = 0; i < 20; i++) out[i] = (u8)(c->h[i >> 2] >> (24 - 8 * (i & 3)));
+}
+
 void nds_swi(u32 n, u32 *r0, u32 *r1, u32 *r2, u32 *r3) {
 #ifdef NDS_INSTRUMENT
     if (n >= 0x0B && n != 0x0D && n != 0x0E && *r1 <= nds_watch && nds_watch < *r1 + 0x10000) nds_log("swi %x %x -> %x r2=%x arm=%x", n, *r0, *r1, *r2, nds_pc);
@@ -326,6 +376,22 @@ void nds_swi(u32 n, u32 *r0, u32 *r1, u32 *r2, u32 *r3) {
     case 0x13: huff_uncomp(*r0, *r1); break;
     case 0x14: rl_uncomp(*r0, *r1, 0); break;
     case 0x15: rl_uncomp(*r0, *r1, 1); break;
+    case 0x24: sha1_init((Sha1 *)DS(*r0)); break;                        /* the DSi's SHA1_Init */
+    case 0x25: sha1_update((Sha1 *)DS(*r0), DS(*r1), *r2); break;        /* SHA1_Update */
+    case 0x26: sha1_final((Sha1 *)DS(*r1), DS(*r0)); break;              /* SHA1_Final */
+    case 0x27: {                                                         /* SHA1 of one buffer */
+        Sha1 c;
+        sha1_init(&c); sha1_update(&c, DS(*r1), *r2); sha1_final(&c, DS(*r0));
+        *r0 = 1;
+        break;
+    }
+    case 0x28: {                                                         /* compare two digests: 1 if equal */
+        const u8 *a = DS(*r0), *b = DS(*r1);
+        u32 diff = 0;
+        for (int i = 0; i < 20; i++) diff |= a[i] ^ b[i];
+        *r0 = !diff;
+        break;
+    }
     default: nds_fatal("swi %x inconnu", n);
     }
 }
@@ -520,6 +586,23 @@ static void blz_uncompress(u32 end) {
 
 extern const u32 nds_build_info_offset;
 
+/* DSi mode (native/DSI.md): a build made from a decrypted ROM of a DSi-enhanced game (recipe.py, "twl"). The game's own
+ * start code sees a DSi (SCFG_A9ROM), uncompresses the DSi module (arm9i) and copies its parts to their addresses. */
+extern const u32 nds_twl_info_offset; /* the module's parameters in the ARM9 module; 0: DS mode */
+static void load_twl(void) {
+    enum { TWL_HEADER = 0x02FFE000 };
+    if (nds_rom_size < 0x1000) nds_fatal("DSi mode: the ROM is too short");
+    nds_rom_read(DS(TWL_HEADER), 0, 0x1000);
+    u32 off = *(u32 *)DS(TWL_HEADER + 0x1C0), ram = *(u32 *)DS(TWL_HEADER + 0x1C8), size = *(u32 *)DS(TWL_HEADER + 0x1CC);
+    if (ram < 0x02400000u || ram > 0x02700000u || size > 0x02700000u - ram || off > nds_rom_size || size > nds_rom_size - off)
+        nds_fatal("DSi module at %x, size %x, ROM offset %x", ram, size, off);
+    nds_rom_read(DS(ram), off, size);
+    REG32(0x04004000u) = 1;           /* SCFG_A9ROM: DSi mode */
+    REG32(0x04004004u) = 0x0187;      /* SCFG_CLK: 134 MHz, the DSP, camera and WRAM clocks on */
+    REG32(0x04004008u) = 0x8307F100u; /* SCFG_EXT: every DSi function, 16 MB of main memory */
+    nds_log("DSi mode: module %x, %u KB", ram, size >> 10);
+}
+
 static void load_arm9(void) {
     u8 h[0x170];
     nds_rom_read(h, 0, 0x170);
@@ -531,6 +614,7 @@ static void load_arm9(void) {
         blz_uncompress(info[5]);
         info[5] = 0;
     }
+    if (nds_twl_info_offset) load_twl();
     /* les pointeurs de fonctions du jeu restent des adresses ARM : nds_call_target les resout a l'appel */
 }
 

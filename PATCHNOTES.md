@@ -491,6 +491,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - Pokemon HeartGold (IPKE), Nintendo Wi-Fi Connection with Wiimmfi: the game logs in and receives Mystery Gifts, then
   goes back to its title. The settings are those of Pokemon Black 2, in `args_IPKE.txt` (native/WIFI.md). Its thread
   stacks are 128 KB instead of 1 MB and used again by later threads: online, the memory ran out.
+- Pokemon Black 2 (IREO), DSi mode (work in progress, `native/DSI.md`): a build from a ROM the user has decrypted
+  translates the game's DSi module too and starts the game as on a DSi. The BIOS SHA-1 calls are added, and a `twl` part
+  in `patches.json` holds what only this build needs. On a New 3DS the opening and the title screen run; input, the
+  field and the save are not checked yet. The build from the original ROM is translated as before.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

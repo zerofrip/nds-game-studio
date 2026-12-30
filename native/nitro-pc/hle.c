@@ -124,6 +124,14 @@ u32 FSi_ReadRomCallback(u32 arc, u32 dst, u32 pos, u32 size) {
     if (nds_cb.rom_read) nds_mods_rom_read(pos, size, DS(dst));
     return 0;
 }
+/* DSi mode (the "twl" names of patches.json): CARDi_ReadRomWithCPU, the SDK's read of the card by its registers. The ROM's
+ * hash check reads its table with it (native/DSI.md). */
+u32 hle_card_read_rom(u32 arg, u32 dst, u32 pos, u32 size) {
+    (void)arg;
+    if (pos > nds_rom_size || size > nds_rom_size - pos) nds_fatal("card read outside the ROM: %x + %x", pos, size);
+    nds_rom_read(DS(dst), pos, size);
+    return size;
+}
 
 /* "stubs" de patches.json : code que le jeu copie lui-meme en memoire avant de l'appeler (accord avec l'ARM7 au demarrage) ;
  * ici l'ARM7 est deja pret, rien a attendre */

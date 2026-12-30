@@ -68,6 +68,27 @@ def rom_images(rom_path, build_info_offset):
     return images, entry
 
 
+def twl_images(rom_path, info_offset):
+    """The DSi module (arm9i) of a TwlSDK game, from a decrypted ROM: uncompressed, each part at its address (native/DSI.md)."""
+    with open(rom_path, "rb") as f:
+        rom = f.read()
+    offset, ram, size = *struct.unpack_from("<I", rom, 0x1C0), *struct.unpack_from("<II", rom, 0x1C8)
+    info = struct.unpack_from("<4I", rom, struct.unpack_from("<I", rom, 0x20)[0] + info_offset)
+    raw = rom[offset : offset + size]
+    if info[3]:
+        packed, _extra = struct.unpack_from("<II", raw, info[3] - ram - 8)
+        if not 8 <= packed >> 24 <= packed & 0xFFFFFF <= size:
+            raise SystemExit("the ROM's DSi module cannot be read: is this ROM decrypted?")
+        raw = blz_uncompress(raw, ram, info[3])
+    images = {}
+    src = info[2]
+    for at in range(info[0], info[1], 16):
+        dest, length = struct.unpack_from("<II", raw, at - ram)
+        images["twl_%08x" % dest] = (dest, raw[src - ram : src - ram + length])
+        src += length
+    return images
+
+
 def rom_overlays(rom_path):
     """Les overlays de l'ARM9 d'apres la rom, decompresses : numero -> (adresse, octets)."""
     with open(rom_path, "rb") as f:
@@ -131,7 +152,9 @@ class RecipeGame:
             r = json.load(f)
         self.code = r["code"]
         found = rom_sha1(rom_path)
-        if found != r["sha1"]:
+        twl = r.get("twl")  # DSi mode: the same game's ROM, decrypted by the user (native/DSI.md)
+        self.twl = bool(twl) and found == twl["sha1"]
+        if found != r["sha1"] and not self.twl:
             raise SystemExit("rom differente de celle prevue pour %s : %s au lieu de %s" % (self.code, found, r["sha1"]))
         self.functions = {a: (n or default_name(a), s, bool(t)) for a, s, t, n in r["functions"]}
         self.relocs = {frm: ("load", to) for frm, to in r["loads"]}
@@ -144,6 +167,15 @@ class RecipeGame:
         self.main_addrs = set(self.functions)
         self.ov_functions = {int(num): {a: (n or default_name(a), s, bool(t)) for a, s, t, n in funcs} for num, funcs in r.get("ov_functions", {}).items()}
         self.ov_relocs = {int(num): {frm: ("load", to) for frm, to in loads} for num, loads in r.get("ov_loads", {}).items()}
+        self.twl_info = 0
+        if self.twl:
+            self.twl_info = twl["info"]
+            self.image.update(twl_images(rom_path, self.twl_info))
+            self.functions.update({a: (n or default_name(a), s, bool(t)) for a, s, t, n in twl["functions"]})
+            self.main_addrs = set(self.functions)
+            self.relocs.update({frm: ("load", to) for frm, to in twl["loads"]})
+            for num, loads in twl["ov_loads"].items():
+                self.ov_relocs.setdefault(int(num), {}).update({frm: ("load", to) for frm, to in loads})
 
     def memory(self, addr, n):
         return read_memory(self, addr, n)

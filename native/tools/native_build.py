@@ -262,10 +262,14 @@ def overlay_code(path):
     return ranges
 
 
-def game_patches(code):
-    """Ce que le depot sait d'un jeu en plus de sa recette : noms de fonctions du SDK, accroches du runtime, adresses."""
+def game_patches(code, twl=False):
+    """Ce que le depot sait d'un jeu en plus de sa recette : noms de fonctions du SDK, accroches du runtime, adresses.
+    twl: a DSi mode build (native/DSI.md) also takes the entries of the game's "twl" part, which a DS build ignores."""
     path = HERE.parent / "games" / "patches.json"
-    return json.loads(path.read_text(encoding="utf8")).get(code, {}) if path.exists() else {}
+    patches = json.loads(path.read_text(encoding="utf8")).get(code, {}) if path.exists() else {}
+    for key, more in patches.pop("twl", {}).items() if twl else ():
+        patches[key] = {**patches.get(key, {}), **more} if isinstance(more, dict) else more
+    return patches
 
 
 # Toujours definies : les autres jeux gardent 0, et le runtime sait que la fonction n'existe pas pour eux
@@ -517,7 +521,7 @@ def main():
     if not a.recipe:
         game = Game(root, version)
     force = set(filter(None, a.lift.split(",")))
-    patches = game_patches(code)
+    patches = game_patches(code, getattr(game, "twl", False))
     if "stack_args" in patches:
         arm2c.set_stack_args(int(patches["stack_args"]))
     for addr, name in patches.get("names", {}).items():
@@ -762,6 +766,7 @@ def main():
     gen.append("}; const unsigned nds_fn_count = %d;" % len(table))
     gen.append("extern char %s[]; void *const nds_entry_fn = %s;" % (names[game.entry], names[game.entry]))
     gen.append("const u32 nds_build_info_offset = 0x%x;" % game.build_info)
+    gen.append("const u32 nds_twl_info_offset = 0x%x;" % getattr(game, "twl_info", 0))  # DSi mode (native/DSI.md)
     gen.append("const int nds_has_c = %d;" % (1 if good else 0))
     gen += ["const u32 %s = %s;" % (name, patches.get("values", {}).get(name, "0")) for name in PATCH_VALUES]
     # des fonctions du jeu que le runtime appelle : leur vrai nom seulement pour le jeu qui les decrit
