@@ -107,6 +107,16 @@ int os_tcp_send(u32 s, const void *data, u32 size);
 /* Octets lus, 0 si la connexion est perdue, -1 s'il n'y a rien pour l'instant (ou si elle n'est pas encore etablie). */
 int os_tcp_recv(u32 s, void *buf, u32 max);
 void os_tcp_close(u32 s);
+/* UDP, without waiting (wfc.c): a socket on a port chosen by the system. Addresses are IPv4 numbers, a.b.c.d as
+ * a << 24 | b << 16 | c << 8 | d. */
+u32 os_udp_open(void);
+/* The IPv4 address of a host name (or of a.b.c.d), resolved now; 0 when there is none. */
+u32 os_resolve(const char *host);
+/* 1 when the datagram left (or was dropped by the network, as UDP does), 0 when the socket cannot take it now. */
+int os_udp_send(u32 s, u32 addr, u32 port, const void *data, u32 size);
+/* Bytes of the next datagram, with its sender; -1 when there is none for now. */
+int os_udp_recv(u32 s, void *buf, u32 max, u32 *addr, u32 *port);
+void os_udp_close(u32 s);
 
 /* ------------------------------------------------------------------ exceptions du processeur (registres a effets, --with-c) */
 enum { OS_FAULT_OTHER = 0, OS_FAULT_ACCESS, OS_FAULT_STEP };

@@ -451,3 +451,41 @@ int os_tcp_recv(u32 s, void *buf, u32 max) {
 }
 
 void os_tcp_close(u32 s) { close((int)s); }
+
+u32 os_udp_open(void) {
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0) return OS_NO_SOCKET;
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = 0, .sin_addr.s_addr = htonl(INADDR_ANY)};
+    if (bind(s, (struct sockaddr *)&at, sizeof at)) {
+        close(s);
+        return OS_NO_SOCKET;
+    }
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+    return (u32)s;
+}
+
+int os_udp_send(u32 s, u32 addr, u32 port, const void *data, u32 size) {
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((u16)port), .sin_addr.s_addr = htonl(addr)};
+    if (sendto((int)s, data, size, 0, (struct sockaddr *)&at, sizeof at) >= 0) return 1;
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : 1;
+}
+
+int os_udp_recv(u32 s, void *buf, u32 max, u32 *addr, u32 *port) {
+    struct sockaddr_in from;
+    socklen_t n = sizeof from;
+    ssize_t got = recvfrom((int)s, buf, max, 0, (struct sockaddr *)&from, &n);
+    if (got < 0) return -1;
+    *addr = ntohl(from.sin_addr.s_addr);
+    *port = ntohs(from.sin_port);
+    return (int)got;
+}
+
+void os_udp_close(u32 s) { close((int)s); }
+
+u32 os_resolve(const char *host) {
+    struct addrinfo want = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM}, *found = 0;
+    if (getaddrinfo(host, 0, &want, &found) || !found) return 0;
+    u32 a = ntohl(((struct sockaddr_in *)found->ai_addr)->sin_addr.s_addr);
+    freeaddrinfo(found);
+    return a;
+}

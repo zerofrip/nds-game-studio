@@ -5740,7 +5740,7 @@
    "nds_paint_skip": "1",
    "nds_layer16": "1",
    "nds_texmtx_trans": "1",
-   "nds_thread_stack": "256",
+   "nds_thread_stack": "128",
    "nds_3ds_scale": "3",
    "nds_wide": "1",
    "nds_smooth_2d": "1"

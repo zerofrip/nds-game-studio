@@ -127,7 +127,8 @@ static void card_fifo(u32 data) {
 /* ------------------------------------------------------------------ memoire flash du firmware (NVRAM, etiquette 4)
  * Seulement pour un jeu qui le demande (patches.json, values : nds_nvram) : les autres ne recoivent pas de reponse, comme
  * avant. Lecture : un firmware fabrique, ses reglages de l'utilisateur copies de la zone partagee (0x027FFC80) que le jeu
- * lit deja ; une page ecrite reste en memoire (le jeu la relit pour verifier), rien sur le disque. */
+ * lit deja ; une page ecrite reste en memoire (le jeu la relit pour verifier), rien sur le disque (sauf la partie Wi-Fi
+ * avec nds_wfc_profile, plus bas). */
 extern const u32 nds_nvram, nds_wfc_profile;
 static u8 *nvram;
 static u16 crc16(const u8 *p, u32 n, u32 crc) {
@@ -155,6 +156,18 @@ static void wfc_profile(u8 *slots) {
         s[0xFE] = (u8)crc; s[0xFF] = (u8)(crc >> 8);
     }
 }
+/* nds_wfc_profile also keeps the Wi-Fi part of the NVRAM (the connections and the Nintendo Wi-Fi Connection user ID the
+ * game writes there at its first login) in <save>.wfc next to the save: without it each start is a new console, and
+ * the game asks to replace the user information in its save (which would lose the friend list). */
+#define WFC_KEEP_AT 0x3F000u
+#define WFC_KEEP_SIZE 0xE00u /* up to the user settings at 0x3FE00 */
+static char wfc_keep_path[512];
+static void wfc_keep_name(void) {
+    if (!nds_wfc_profile || !save_path) return;
+    u32 n = 0;
+    while (save_path[n] && n < sizeof wfc_keep_path - 5) { wfc_keep_path[n] = save_path[n]; n++; }
+    nds_copy(wfc_keep_path + n, ".wfc", 5);
+}
 static void nvram_init(void) {
     nvram = os_mem_alloc(0, 0x40000);
     nds_zero(nvram, 0x40000);
@@ -167,6 +180,11 @@ static void nvram_init(void) {
         u[0x72] = (u8)crc; u[0x73] = (u8)(crc >> 8);
     }
     if (nds_wfc_profile) wfc_profile(nvram + 0x3FA00);
+    wfc_keep_name();
+    if (wfc_keep_path[0]) {
+        static u8 kept[WFC_KEEP_SIZE];
+        if (os_file_read(wfc_keep_path, kept, WFC_KEEP_SIZE) == WFC_KEEP_SIZE) nds_copy(nvram + WFC_KEEP_AT, kept, WFC_KEEP_SIZE);
+    }
 }
 static void nvram_fifo(u32 data) {
     static u32 w[8], cmd;
@@ -182,7 +200,11 @@ static void nvram_fifo(u32 data) {
     if (cmd == 0x25) { /* ecriture d'une page : adresse, taille (16 bits), source ; gardee en memoire seulement */
         if (!nvram) nvram_init();
         u32 addr = (w[0] & 0xFF) << 16 | w[1], size = w[2], src = w[3] << 16 | w[4];
-        if (addr < 0x40000 && size <= 0x40000 - addr) nds_copy(nvram + addr, DS(src), size);
+        if (addr < 0x40000 && size <= 0x40000 - addr) {
+            nds_copy(nvram + addr, DS(src), size);
+            if (wfc_keep_path[0] && addr < WFC_KEEP_AT + WFC_KEEP_SIZE && addr + size > WFC_KEEP_AT)
+                os_file_save(wfc_keep_path, nvram + WFC_KEEP_AT, WFC_KEEP_SIZE);
+        }
     }
     /* registre d'etat : bit 1 (WEL) mis par 0x20 (autoriser l'ecriture), enleve par 0x21 et par une ecriture de page ;
      * jamais d'ecriture en cours (bit 0). Adresse du resultat en trois morceaux : bits 31-24, 23-8, 7-0 */

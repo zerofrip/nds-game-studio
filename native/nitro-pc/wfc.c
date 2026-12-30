@@ -5,11 +5,16 @@
  * A scan finds one virtual access point (an open network that answers to the SSID the game looks for); after the
  * association the game's data frames (DCF) reach a small NAT here: ARP, DHCP and DNS are answered, ICMP echo too, and
  * each TCP connection is carried over a socket of the platform (os_tcp_*), so the 3DS's own Wi-Fi (WPA2 or not) is
- * used. Other UDP is not carried yet.
+ * used; the game's other UDP goes over a socket of the platform per port of the game (os_udp_*), to the servers and
+ * to the other players (addresses outside the virtual network go out as they are).
  *
  * --wfc-host <name>=<host>[:<port>] (repeatable): connect to <host> when the game asks for <name> (to <port> instead of
  * the game's own, for a test server); "*.example.com" matches the sub-domains. Without it the game's own host names
- * are used. --wfc-log: log the traffic.
+ * are used. --wfc-dns <a.b.c.d>[:<port>]: the other names are looked up at that DNS server (a replacement service's, as
+ * a DS user would set it in the connection settings), and the connection is made to the address it gave; a name it
+ * does not know is resolved by the platform (a missing name there goes to the game as missing). --wfc-text <from>=<to> (repeatable, applied in order): in the game's
+ * strings (main memory, printable text), <from> becomes <to>, never longer: the host names and URLs a replacement
+ * service wants (its login over plain HTTP: today's servers refuse the DS's SSL 3.0). --wfc-log: log the traffic.
  * See native/WIFI.md. */
 #include "nitro.h"
 
@@ -31,6 +36,10 @@ enum { SC_PARENT_NOT_FOUND = 4, SC_PARENT_FOUND = 5, SC_CONNECT_START = 6, SC_CO
 #define OUT_SIZE 4096 /* small: Pokemon Black 2's heap on the 3DS has little room left for its network threads' stacks */
 #define MAX_NAMES 32
 #define MAX_HOSTS 16
+#define DNS_WAIT 8
+#define DNS_QUERY 300
+#define MAX_TEXTS 8
+#define MAX_UDP 8
 
 /* the virtual network: gateway (also DNS), the DS, and one made-up address per host name the game resolves */
 #define IP_GW 0x0A004D01u   /* 10.0.77.1 */
@@ -76,13 +85,76 @@ typedef struct { char name[96]; u32 name_len; char host[96]; } Host;
 static Host hosts[MAX_HOSTS];
 static u32 host_count;
 static char names[MAX_NAMES][96];
+static u32 name_addr[MAX_NAMES]; /* the address --wfc-dns gave for names[i], 0 when not asked */
 static u32 name_count;
+static u32 dns_addr, dns_port = 53, dns_sock = OS_NO_SOCKET;
+typedef struct { char from[96], to[96]; u32 from_len, to_len; } Text;
+static Text texts[MAX_TEXTS];
+static u32 text_count;
+
+/* --wfc-text: rewrite the game's strings in the main memory (its overlays and their copies) */
+static int printable(u8 c) { return c >= 0x20 && c < 0x7F; }
+static void patch_texts(void) {
+    if (!text_count) return;
+    u8 *ram = DS(0x02000000u);
+    const u32 size = 0x400000u;
+    for (u32 k = 0; k < text_count; k++) {
+        const Text *x = &texts[k];
+        for (u32 i = 0; i + x->from_len < size; i++) {
+            if (ram[i] != (u8)x->from[0] || !same_text((const char *)ram + i, x->from, x->from_len)) continue;
+            u32 lo = i, end = i + x->from_len;
+            while (lo > 0 && printable(ram[lo - 1]) && i - lo < 256) lo--;
+            while (end < size && printable(ram[end]) && end - i < 256) end++;
+            if ((lo > 0 && ram[lo - 1]) || end >= size || ram[end]) continue; /* not a whole string of text */
+            u32 rest = end - i - x->from_len;
+            nds_copy(ram + i, x->to, x->to_len);
+            for (u32 j = 0; j < rest; j++) ram[i + x->to_len + j] = ram[i + x->from_len + j];
+            nds_zero(ram + i + x->to_len + rest, x->from_len - x->to_len);
+            if (logging) nds_log("wfc: text at %x: %s", 0x02000000u + lo, (const char *)ram + lo);
+        }
+    }
+}
+
+/* a.b.c.d[:port]: 1 when it is one */
+static int read_addr(const char *v, u32 *addr, u32 *port) {
+    u32 a = 0;
+    for (int part = 0; part < 4; part++) {
+        u32 x = 0, digits = 0;
+        while (*v >= '0' && *v <= '9' && digits < 4) { x = x * 10 + (u32)(*v++ - '0'); digits++; }
+        if (!digits || x > 255 || (part < 3 && *v++ != '.')) return 0;
+        a = a << 8 | x;
+    }
+    if (*v == ':') {
+        u32 x = 0, digits = 0;
+        for (v++; *v >= '0' && *v <= '9' && digits < 6; v++, digits++) x = x * 10 + (u32)(*v - '0');
+        if (!digits || !x || x > 65535) return 0;
+        *port = x;
+    }
+    if (*v) return 0;
+    *addr = a;
+    return 1;
+}
 
 static void read_hosts(void) {
     const char *argv[32];
     int argc = os_get_args(argv, 32);
     for (int i = 1; i + 1 < argc; i++) {
         const char *a = argv[i];
+        if (str_len(a) == 9 && same_text(a, "--wfc-dns", 9)) {
+            if (!read_addr(argv[i + 1], &dns_addr, &dns_port)) nds_log("wfc: --wfc-dns %s: not an a.b.c.d[:port] address", argv[i + 1]);
+            continue;
+        }
+        if (str_len(a) == 10 && same_text(a, "--wfc-text", 10)) {
+            const char *v = argv[i + 1], *eq = v;
+            while (*eq && *eq != '=') eq++;
+            u32 n = (u32)(eq - v), m = *eq ? str_len(eq + 1) : 0;
+            if (*eq && n && m <= n && n < sizeof texts[0].from && text_count < MAX_TEXTS) {
+                Text *x = &texts[text_count++];
+                nds_copy(x->from, v, n); x->from[n] = 0; x->from_len = n;
+                nds_copy(x->to, eq + 1, m); x->to[m] = 0; x->to_len = m;
+            } else nds_log("wfc: --wfc-text %s: <from>=<to>, <to> not longer than <from>", v);
+            continue;
+        }
         if (str_len(a) != 10 || !same_text(a, "--wfc-host", 10)) continue;
         const char *v = argv[i + 1], *eq = v;
         while (*eq && *eq != '=') eq++;
@@ -242,7 +314,94 @@ static void dhcp_in(const u8 *d, u32 len) {
     if (logging) nds_log("wfc: dhcp %s", reply == 2 ? "offer" : "ack");
 }
 
+/* the answer to the game's query q (qend bytes: header and question): address ip, or none with that error code */
+static void dns_answer(const u8 *q, u32 qend, u16 sport, u32 ip, u32 rcode) {
+    u8 r[FRAME_MAX];
+    nds_copy(r, q, qend);
+    const char *name = name_for_ip(ip);
+    if (rcode) ip = 0;
+    r[2] = 0x81; r[3] = (u8)(0x80 | rcode); /* answer; recursion available */
+    put16(r + 6, ip ? 1 : 0); put16(r + 8, 0); put16(r + 10, 0);
+    u32 m = qend;
+    if (ip) {
+        put16(r + m, 0xC00C); put16(r + m + 2, 1); put16(r + m + 4, 1); put32(r + m + 6, 60); put16(r + m + 10, 4);
+        put32(r + m + 12, ip);
+        m += 16;
+    }
+    udp_out(IP_GW, 53, IP_DS, sport, r, m);
+    if (logging) {
+        u32 a = ip ? name_addr[(ip & 0xFF) - 1] : 0;
+        nds_log("wfc: dns %s -> %s (10.0.78.%u, %u.%u.%u.%u) rcode %u", name ? name : "?", name ? host_for(name) : "?", ip & 0xFF,
+                a >> 24, a >> 16 & 0xFF, a >> 8 & 0xFF, a & 0xFF, rcode);
+    }
+}
+
+/* ------------------------------------------------------------------ --wfc-dns: the game's query goes on to that server */
+typedef struct { int used; u16 id, sport; u32 ip, sent, len; u8 q[DNS_QUERY]; } DnsWait;
+static DnsWait dns_wait[DNS_WAIT];
+static u16 dns_next_id = 0x4E32;
+
+static int dns_ask(const u8 *q, u32 qend, u16 sport, u32 ip) {
+    if (dns_sock == OS_NO_SOCKET) dns_sock = os_udp_open();
+    if (dns_sock == OS_NO_SOCKET) { if (logging) nds_log("wfc: no UDP socket for --wfc-dns"); return 0; }
+    DnsWait *w = &dns_wait[0];
+    for (int i = 0; i < DNS_WAIT; i++) {
+        if (!dns_wait[i].used) { w = &dns_wait[i]; break; }
+        if ((s32)(dns_wait[i].sent - w->sent) < 0) w = &dns_wait[i]; /* all waiting: the oldest gives way */
+    }
+    u8 out[DNS_QUERY];
+    nds_copy(out, q, qend);
+    put16(out, dns_next_id);
+    put16(out + 2, 0x0100); /* a standard query, recursion desired */
+    put16(out + 6, 0); put16(out + 8, 0); put16(out + 10, 0);
+    if (os_udp_send(dns_sock, dns_addr, dns_port, out, qend) != 1) { if (logging) nds_log("wfc: the query to --wfc-dns did not leave"); return 0; }
+    w->used = 1; w->id = dns_next_id++; w->sport = sport; w->ip = ip; w->sent = nds_frame; w->len = qend;
+    nds_copy(w->q, q, qend);
+    return 1;
+}
+
+/* the first address (type A) of an answer, 0 when there is none */
+static u32 dns_first_a(const u8 *r, u32 len) {
+    u32 i = 12, qd = be16(r + 4), an = be16(r + 6);
+    for (u32 k = 0; k < qd + an; k++) {
+        while (i < len && r[i] && (r[i] & 0xC0) != 0xC0) i += 1u + r[i];
+        i += i < len && r[i] ? 2 : 1;
+        if (k < qd) { i += 4; continue; }
+        if (i + 10 > len) return 0;
+        u32 type = be16(r + i), class_ = be16(r + i + 2), size = be16(r + i + 8);
+        i += 10;
+        if (i + size > len) return 0;
+        if (type == 1 && class_ == 1 && size == 4) return be32(r + i);
+        i += size;
+    }
+    return 0;
+}
+
+static void dns_poll(void) {
+    if (dns_sock == OS_NO_SOCKET) return;
+    u8 r[FRAME_MAX];
+    u32 from, port;
+    int n;
+    while ((n = os_udp_recv(dns_sock, r, sizeof r, &from, &port)) >= 0) {
+        if (n < 12 || from != dns_addr || port != dns_port || !(r[2] & 0x80)) continue;
+        for (int i = 0; i < DNS_WAIT; i++) {
+            DnsWait *w = &dns_wait[i];
+            if (!w->used || w->id != be16(r)) continue;
+            w->used = 0;
+            u32 rcode = r[3] & 15, a = rcode ? 0 : dns_first_a(r, (u32)n);
+            /* a name that server does not know (a replacement service's DNS knows its own zones: Wiimmfi sends Pokemon
+             * Black 2's Mystery Gift to another service's host) is resolved by the platform, as anywhere else */
+            if (!a) a = os_resolve(names[(w->ip & 0xFF) - 1]);
+            if (a) name_addr[(w->ip & 0xFF) - 1] = a;
+            dns_answer(w->q, w->len, w->sport, w->ip, a ? 0 : rcode ? rcode : 3);
+        }
+    }
+    /* no answer in 3 seconds: the game asks again by itself */
+    for (int i = 0; i < DNS_WAIT; i++) if (dns_wait[i].used && nds_frame - dns_wait[i].sent > 180) dns_wait[i].used = 0;
+}
+
 static void dns_in(const u8 *q, u32 len, u16 sport) {
+    patch_texts(); /* the game resolves a name before each connection: the overlays it needs are loaded by then */
     if (len < 17 || (q[2] & 0x80) || be16(q + 4) != 1) return;
     char name[96];
     u32 n = 0, i = 12;
@@ -258,20 +417,10 @@ static void dns_in(const u8 *q, u32 len, u16 sport) {
     u32 qend = i + 5;
     u16 qtype = be16(q + i + 1), qclass = be16(q + i + 3);
     name[n] = 0;
-    u8 r[FRAME_MAX];
-    if (qend + 16 > sizeof r - 64) return;
-    nds_copy(r, q, qend);
+    if (qend > DNS_QUERY) return;
     u32 ip = qtype == 1 && qclass == 1 ? ip_for_name(name, n) : 0;
-    r[2] = 0x81; r[3] = ip || qtype != 1 ? 0x80 : 0x82; /* answer; recursion available; no such name when full */
-    put16(r + 6, ip ? 1 : 0); put16(r + 8, 0); put16(r + 10, 0);
-    u32 m = qend;
-    if (ip) {
-        put16(r + m, 0xC00C); put16(r + m + 2, 1); put16(r + m + 4, 1); put32(r + m + 6, 60); put16(r + m + 10, 4);
-        put32(r + m + 12, ip);
-        m += 16;
-    }
-    udp_out(IP_GW, 53, IP_DS, sport, r, m);
-    if (logging) nds_log("wfc: dns %s -> %s (10.0.78.%u)", name, host_for(name), ip ? ip & 0xFF : 0);
+    if (ip && dns_addr && host_for(name) == name && !name_addr[(ip & 0xFF) - 1] && dns_ask(q, qend, sport, ip)) return;
+    dns_answer(q, qend, sport, ip, ip || qtype != 1 ? 0 : 2);
 }
 
 static void icmp_in(const u8 *ip, const u8 *m, u32 len) {
@@ -296,6 +445,8 @@ typedef struct {
     u32 out_len;
     int remote_eof, fin_sent, game_fin;
     u32 last_tx;
+    u32 from_game, from_server; /* bytes, for the log */
+    u8 head_game[6], head_server[6];
     u8 out[OUT_SIZE]; /* bytes from the server; out[0] is the one at snd_una (last: the rest is zeroed alone) */
 } Conn;
 static Conn conns[MAX_CONN];
@@ -323,7 +474,12 @@ static void conn_out(Conn *c, u8 flags, const u8 *data, u32 len, u32 seq) {
     c->last_tx = nds_frame;
 }
 
-static void conn_free(Conn *c) {
+static void conn_free(Conn *c, const char *why) {
+    if (logging) {
+        const u8 *g = c->head_game, *s = c->head_server;
+        nds_log("wfc: tcp port %u closed (%s): %u bytes from the game (%02x %02x %02x %02x %02x %02x), %u from the server (%02x %02x %02x %02x %02x %02x)",
+                c->rport, why, c->from_game, g[0], g[1], g[2], g[3], g[4], g[5], c->from_server, s[0], s[1], s[2], s[3], s[4], s[5]);
+    }
     if (c->sock != OS_NO_SOCKET) os_tcp_close(c->sock);
     c->sock = OS_NO_SOCKET;
     c->state = TC_FREE;
@@ -341,11 +497,26 @@ static void tcp_in(const u8 *ip, const u8 *t, u32 len) {
     Conn *c = 0;
     for (int i = 0; i < MAX_CONN; i++)
         if (conns[i].state != TC_FREE && conns[i].lport == lport && conns[i].rip == rip && conns[i].rport == rport) c = &conns[i];
-    if (flags & F_RST) { if (c) conn_free(c); return; }
+    if (flags & F_RST) { if (c) conn_free(c, "reset by the game"); return; }
     if ((flags & F_SYN) && !(flags & F_ACK)) {
         if (!c) {
             for (int i = 0; i < MAX_CONN && !c; i++) if (conns[i].state == TC_FREE) c = &conns[i];
             const char *name = name_for_ip(rip), *to = name ? host_for(name) : "?";
+            char given[16];
+            u32 a = name ? name_addr[(rip & 0xFF) - 1] : 0;
+            if (!name && (rip >> 24) != 10 && rip) { a = rip; name = to = ""; } /* another player, or a server by address */
+            if (a && to == name) {
+                u32 k = 0;
+                for (int part = 3; part >= 0; part--) {
+                    u32 x = a >> (part * 8) & 0xFF;
+                    if (x >= 100) given[k++] = (char)('0' + x / 100);
+                    if (x >= 10) given[k++] = (char)('0' + x / 10 % 10);
+                    given[k++] = (char)('0' + x % 10);
+                    if (part) given[k++] = '.';
+                }
+                given[k] = 0;
+                to = given;
+            }
             char host[96];
             u32 n = 0, port = rport;
             while (to[n] && to[n] != ':' && n < sizeof host - 1) { host[n] = to[n]; n++; }
@@ -397,7 +568,9 @@ static void tcp_in(const u8 *ip, const u8 *t, u32 len) {
     if (dlen) {
         if (seq == c->rcv_nxt) {
             int k = os_tcp_send(c->sock, data, dlen);
-            if (k < 0) { tcp_send(rip, rport, lport, c->snd_nxt, c->rcv_nxt, F_RST | F_ACK, 0, 0, 0); conn_free(c); return; }
+            if (k < 0) { tcp_send(rip, rport, lport, c->snd_nxt, c->rcv_nxt, F_RST | F_ACK, 0, 0, 0); conn_free(c, "socket error"); return; }
+            for (u32 i = 0; i < (u32)k && c->from_game + i < 6; i++) c->head_game[c->from_game + i] = data[i];
+            c->from_game += (u32)k;
             c->rcv_nxt += (u32)k; /* what the socket did not take comes again from the game */
         }
         reply = 1;
@@ -420,7 +593,11 @@ static void tcp_poll(void) {
         if (c->state != TC_OPEN) continue;
         if (!c->remote_eof && c->out_len < OUT_SIZE) {
             int r = os_tcp_recv(c->sock, c->out + c->out_len, OUT_SIZE - c->out_len);
-            if (r > 0) c->out_len += (u32)r;
+            if (r > 0) {
+                for (u32 k = 0; k < (u32)r && c->from_server + k < 6; k++) c->head_server[c->from_server + k] = c->out[c->out_len + k];
+                c->from_server += (u32)r;
+                c->out_len += (u32)r;
+            }
             else if (r == 0) c->remote_eof = 1;
         }
         /* go back to the oldest byte when the game has not answered for a second */
@@ -443,13 +620,81 @@ static void tcp_poll(void) {
             c->snd_nxt++;
             c->fin_sent = 1;
         }
-        if (c->fin_sent && c->game_fin && c->snd_una == c->snd_nxt) conn_free(c);
+        if (c->fin_sent && c->game_fin && c->snd_una == c->snd_nxt) conn_free(c, c->remote_eof ? "closed by both" : "closed");
+    }
+}
+
+/* ------------------------------------------------------------------ UDP: one socket of the platform per port of the game */
+typedef struct { int used; u16 lport; u32 sock, last; } UdpMap;
+static UdpMap udp_maps[MAX_UDP];
+
+/* the real address of a destination of the game: a made-up one is its name's (--wfc-dns, --wfc-host, or resolved now) */
+static u32 udp_addr(u32 dst, u16 *dport) {
+    if ((dst & IP_MASK) == (IP_GW & IP_MASK) || dst == 0xFFFFFFFFu) return 0;
+    const char *name = name_for_ip(dst);
+    if (!name) return (dst >> 24) == 10 ? 0 : dst;
+    u32 *a = &name_addr[(dst & 0xFF) - 1];
+    const char *to = host_for(name);
+    if (to != name) {
+        char host[96];
+        u32 n = 0, port = 0;
+        while (to[n] && to[n] != ':' && n < sizeof host - 1) { host[n] = to[n]; n++; }
+        host[n] = 0;
+        if (to[n] == ':') for (n++; to[n] >= '0' && to[n] <= '9'; n++) port = port * 10 + (u32)(to[n] - '0');
+        if (port) *dport = (u16)port;
+        if (!*a) *a = os_resolve(host); /* kept: the replies are then from the made-up address (udp_from) */
+        return *a;
+    }
+    if (!*a) *a = os_resolve(name);
+    return *a;
+}
+
+static void udp_in(u32 dst, u16 sport, u16 dport, const u8 *data, u32 len) {
+    u32 a = udp_addr(dst, &dport);
+    if (!a) { if (logging) nds_log("wfc: udp to %x:%u: no address", dst, dport); return; }
+    UdpMap *m = 0;
+    for (int i = 0; i < MAX_UDP && !m; i++) if (udp_maps[i].used && udp_maps[i].lport == sport) m = &udp_maps[i];
+    if (!m) {
+        m = &udp_maps[0];
+        for (int i = 0; i < MAX_UDP; i++) {
+            if (!udp_maps[i].used) { m = &udp_maps[i]; break; }
+            if ((s32)(udp_maps[i].last - m->last) < 0) m = &udp_maps[i]; /* all in use: the one quiet the longest */
+        }
+        if (m->used) os_udp_close(m->sock);
+        m->used = 0;
+        u32 s = os_udp_open();
+        if (s == OS_NO_SOCKET) { if (logging) nds_log("wfc: no UDP socket for port %u", sport); return; }
+        m->used = 1; m->lport = sport; m->sock = s;
+        if (logging) nds_log("wfc: udp port %u -> %u.%u.%u.%u:%u", sport, a >> 24, a >> 16 & 0xFF, a >> 8 & 0xFF, a & 0xFF, dport);
+    }
+    m->last = nds_frame;
+    os_udp_send(m->sock, a, dport, data, len);
+}
+
+/* the made-up address of a sender that is one of the names the game resolved, else its own */
+static u32 udp_from(u32 a) {
+    for (u32 i = 0; i < name_count; i++) if (name_addr[i] == a) return IP_NAMES + i + 1;
+    return a;
+}
+
+static void udp_poll(void) {
+    u8 d[FRAME_MAX];
+    for (int i = 0; i < MAX_UDP; i++) {
+        UdpMap *m = &udp_maps[i];
+        u32 a, port;
+        int n;
+        while (m->used && rx_free() > 2 && (n = os_udp_recv(m->sock, d, FRAME_MAX - 64, &a, &port)) >= 0) {
+            m->last = nds_frame;
+            udp_out(udp_from(a), (u16)port, IP_DS, m->lport, d, (u32)n);
+        }
     }
 }
 
 static void nat_reset(void) {
-    for (int i = 0; i < MAX_CONN; i++) if (conns[i].state != TC_FREE) conn_free(&conns[i]);
+    for (int i = 0; i < MAX_CONN; i++) if (conns[i].state != TC_FREE) conn_free(&conns[i], "reset");
     rx_r = rx_w = 0;
+    for (int i = 0; i < DNS_WAIT; i++) dns_wait[i].used = 0;
+    for (int i = 0; i < MAX_UDP; i++) if (udp_maps[i].used) { os_udp_close(udp_maps[i].sock); udp_maps[i].used = 0; }
 }
 
 /* a frame body from the game: LLC/SNAP, then ARP or IPv4 */
@@ -470,7 +715,7 @@ static void nat_in(const u8 *b, u32 len) {
         u16 sport = be16(q), dport = be16(q + 2);
         if (dport == 67) dhcp_in(q + 8, ql - 8);
         else if (dport == 53 && dst == IP_GW) dns_in(q + 8, ql - 8, sport);
-        else if (logging) nds_log("wfc: udp to port %u not carried", dport);
+        else udp_in(dst, sport, dport, q + 8, ql - 8);
     }
 }
 
@@ -480,7 +725,7 @@ static void nat_in(const u8 *b, u32 len) {
 void wfc_irq(void) {
     if (!active) return;
     static u32 polled = 0xFFFFFFFFu;
-    if (connected && polled != nds_frame) { polled = nds_frame; tcp_poll(); }
+    if (connected && polled != nds_frame) { polled = nds_frame; tcp_poll(); dns_poll(); udp_poll(); }
     if (post_r == post_w && (rx_r == rx_w || !dcf_cb)) return;
     /* the game's callbacks run on the interrupt's own stack, as the interrupt handler (io.c): the interrupted
      * function may be using the stack below nds_sp */
@@ -523,6 +768,7 @@ u32 wfc_wm_init(u32 buf, u32 dma) {
         logging = nds_arg("--wfc-log", 0);
         read_hosts();
     }
+    patch_texts();
     status = buf;
     set_state(ST_READY);
     nds_copy(ds_mac, DS(0x2FFFCF4), 6);

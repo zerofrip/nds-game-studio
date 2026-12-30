@@ -477,6 +477,13 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `args_IREO.txt` (`*.domain` covers its sub-domains). Checked on a New 3DS with a test server on the LAN: Mystery
   Gift, GET VIA NINTENDO WFC, the game's connection test reaches the server, then the login to Nintendo's (closed)
   server fails and the game shows "Communication error." and goes on. A replacement server is the next stage.
+- Pokemon Black 2 (IREO), Nintendo Wi-Fi Connection with Wiimmfi: the game logs in to Wiimmfi and shows the Mystery
+  Gift list. Three settings in `args_IREO.txt` choose the service (`--wfc-dns`, and `--wfc-text`, which rewrites the
+  game's server names and login address in memory, as Wiimmfi's own DS patch does: Wiimmfi refuses the DS's old SSL);
+  the router now also carries UDP (GameSpy). The game's Wi-Fi user ID is kept next to the save (`<save>.wfc`), so it no
+  longer asks to replace its Wi-Fi user information at each start. Its thread stacks are 128 KB instead of 256 KB (the
+  deepest used 5.6 KB): with about 15 threads online the memory ran out. Still open: receiving a gift crashes. Windows:
+  the runtime builds again (`os_tcp_send` used undefined error names).
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

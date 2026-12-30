@@ -407,6 +407,8 @@ IMPORT uptr WINAPI accept(uptr, SockAddr *, int *);
 IMPORT int WINAPI connect(uptr, const SockAddr *, int);
 IMPORT int WINAPI send(uptr, const void *, int, int);
 IMPORT int WINAPI recv(uptr, void *, int, int);
+IMPORT int WINAPI sendto(uptr, const void *, int, int, const SockAddr *, int);
+IMPORT int WINAPI recvfrom(uptr, void *, int, int, SockAddr *, int *);
 IMPORT int WINAPI closesocket(uptr);
 IMPORT int WINAPI ioctlsocket(uptr, long, u32 *);
 IMPORT int WINAPI setsockopt(uptr, int, int, const void *, int);
@@ -416,6 +418,7 @@ IMPORT HostEnt *WINAPI gethostbyname(const char *);
 #define FIONBIO 0x8004667Eu
 #define WSA_WOULD_BLOCK 10035
 #define WSA_NOT_CONNECTED 10057
+#define WSA_IN_PROGRESS 10036
 
 static void tcp_start(void) {
     static int ready;
@@ -470,7 +473,7 @@ int os_tcp_send(u32 s, const void *data, u32 size) {
     int sent = send(s, data, (int)size, 0);
     if (sent >= 0) return sent;
     int e = WSAGetLastError();
-    return e == WSAEWOULDBLOCK || e == WSAENOTCONN || e == WSAEINPROGRESS ? 0 : -1;
+    return e == WSA_WOULD_BLOCK || e == WSA_NOT_CONNECTED || e == WSA_IN_PROGRESS ? 0 : -1;
 }
 
 int os_tcp_recv(u32 s, void *buf, u32 max) {
@@ -481,3 +484,48 @@ int os_tcp_recv(u32 s, void *buf, u32 max) {
 }
 
 void os_tcp_close(u32 s) { closesocket(s); }
+
+static u16 swap16(u32 v) { return (u16)((v & 0xFF) << 8 | (v >> 8 & 0xFF)); }
+static u32 swap32(u32 v) { return v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF0000) | v << 24; }
+
+u32 os_udp_open(void) {
+    tcp_start();
+    u32 s = (u32)socket(2, 2, 17), on = 1;
+    if (s == OS_NO_SOCKET) return s;
+    SockAddr at = {2, 0, 0, {0}};
+    if (bind(s, &at, sizeof at)) {
+        closesocket(s);
+        return OS_NO_SOCKET;
+    }
+    ioctlsocket(s, FIONBIO, &on);
+    return s;
+}
+
+int os_udp_send(u32 s, u32 addr, u32 port, const void *data, u32 size) {
+    SockAddr at = {2, swap16(port), swap32(addr), {0}};
+    if (sendto(s, data, (int)size, 0, &at, sizeof at) >= 0) return 1;
+    return WSAGetLastError() == WSA_WOULD_BLOCK ? 0 : 1;
+}
+
+int os_udp_recv(u32 s, void *buf, u32 max, u32 *addr, u32 *port) {
+    SockAddr from;
+    int n = sizeof from;
+    int got = recvfrom(s, buf, (int)max, 0, &from, &n);
+    if (got < 0) return -1; /* nothing, or an error about an earlier datagram (WSAECONNRESET): read again later */
+    *addr = swap32(from.addr);
+    *port = swap16(from.port);
+    return got;
+}
+
+void os_udp_close(u32 s) { closesocket(s); }
+
+u32 os_resolve(const char *host) {
+    tcp_start();
+    u32 addr = inet_addr(host);
+    if (addr == 0xFFFFFFFFu) {
+        HostEnt *found = gethostbyname(host);
+        if (!found || !found->list || !found->list[0]) return 0;
+        addr = *found->list[0];
+    }
+    return swap32(addr);
+}
