@@ -102,7 +102,8 @@ u32 os_tcp_listen(u32 port);
 u32 os_tcp_accept(u32 listener);
 /* Commence la connexion, sans l'attendre. Le nom de l'hote, lui, est resolu tout de suite. OS_NO_SOCKET si c'est impossible. */
 u32 os_tcp_connect(const char *host, u32 port);
-void os_tcp_send(u32 s, const void *data, u32 size);
+/* Bytes taken by the socket (0 when it cannot take any now, a connection still opening for example), -1 when it is closed. */
+int os_tcp_send(u32 s, const void *data, u32 size);
 /* Octets lus, 0 si la connexion est perdue, -1 s'il n'y a rien pour l'instant (ou si elle n'est pas encore etablie). */
 int os_tcp_recv(u32 s, void *buf, u32 max);
 void os_tcp_close(u32 s);

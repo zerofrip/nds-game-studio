@@ -470,6 +470,13 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - Pokemon Black 2 (IREO): the game's string-to-number function (0x0208714c, `strtod(s, NULL)`) runs again. Its
   entry in the names list called it `WM_Enable`, so the runtime put its wireless stand-in in its place; the
   online code (overlay 11) reads numbers with it. Checked on the console: title, field, party screen.
+- Pokemon Black 2 (IREO), Nintendo Wi-Fi Connection (first stage): the game connects through the console's own Wi-Fi.
+  The runtime replaces its wireless functions with one virtual access point and a small router (`wfc.c`: DHCP, DNS,
+  TCP), and its NVRAM holds a ready connection 1 (`nds_wfc_profile`), since the game's settings screen is a separate
+  program the runtime does not run. Server names are redirected by `--wfc-host name=host[:port]` in
+  `args_IREO.txt` (`*.domain` covers its sub-domains). Checked on a New 3DS with a test server on the LAN: Mystery
+  Gift, GET VIA NINTENDO WFC, the game's connection test reaches the server, then the login to Nintendo's (closed)
+  server fails and the game shows "Communication error." and goes on. A replacement server is the next stage.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

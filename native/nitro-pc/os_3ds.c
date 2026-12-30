@@ -782,7 +782,11 @@ u32 os_tcp_connect(const char *host, u32 port) {
     return (u32)s;
 }
 
-void os_tcp_send(u32 s, const void *data, u32 size) { (void)!send((int)s, data, size, 0); }
+int os_tcp_send(u32 s, const void *data, u32 size) {
+    ssize_t sent = send((int)s, data, size, 0);
+    if (sent >= 0) return (int)sent;
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOTCONN || errno == EINPROGRESS || errno == EINTR ? 0 : -1;
+}
 
 int os_tcp_recv(u32 s, void *buf, u32 max) {
     ssize_t got = recv((int)s, buf, max, 0);

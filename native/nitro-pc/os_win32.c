@@ -466,7 +466,12 @@ u32 os_tcp_connect(const char *host, u32 port) {
     return s;
 }
 
-void os_tcp_send(u32 s, const void *data, u32 size) { send(s, data, (int)size, 0); }
+int os_tcp_send(u32 s, const void *data, u32 size) {
+    int sent = send(s, data, (int)size, 0);
+    if (sent >= 0) return sent;
+    int e = WSAGetLastError();
+    return e == WSAEWOULDBLOCK || e == WSAENOTCONN || e == WSAEINPROGRESS ? 0 : -1;
+}
 
 int os_tcp_recv(u32 s, void *buf, u32 max) {
     int got = recv(s, buf, (int)max, 0);

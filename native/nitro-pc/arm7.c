@@ -128,8 +128,33 @@ static void card_fifo(u32 data) {
  * Seulement pour un jeu qui le demande (patches.json, values : nds_nvram) : les autres ne recoivent pas de reponse, comme
  * avant. Lecture : un firmware fabrique, ses reglages de l'utilisateur copies de la zone partagee (0x027FFC80) que le jeu
  * lit deja ; une page ecrite reste en memoire (le jeu la relit pour verifier), rien sur le disque. */
-extern const u32 nds_nvram;
+extern const u32 nds_nvram, nds_wfc_profile;
 static u8 *nvram;
+static u16 crc16(const u8 *p, u32 n, u32 crc) {
+    for (u32 i = 0; i < n; i++) {
+        crc ^= p[i];
+        for (int b = 0; b < 8; b++) crc = crc & 1 ? (crc >> 1) ^ 0xA001 : crc >> 1;
+    }
+    return (u16)crc;
+}
+/* nds_wfc_profile: the Nintendo Wi-Fi Connection settings (three 0x100-byte connections below the user settings) hold
+ * connection 1, set up for the virtual access point of wfc.c: an open network, addresses from DHCP. The game's own
+ * settings screen is a separate program (dwc/utility.bin in Pokemon Black 2) that the runtime does not run. */
+static void wfc_profile(u8 *slots) {
+    static const char ssid[] = "NDS-WFC";
+    for (int k = 0; k < 3; k++) {
+        u8 *s = slots + 0x100 * k;
+        if (k == 0) {
+            nds_copy(s + 0x40, ssid, sizeof ssid - 1);
+            s[0xE6] = 0;                      /* no WEP */
+            s[0xE7] = 0;                      /* normal connection */
+            s[0xE8] = sizeof ssid - 1;        /* SSID length */
+            s[0xEF] = 1;                      /* set up */
+        } else s[0xE7] = 0xFF;                /* not set up */
+        u16 crc = crc16(s, 0xFE, 0);
+        s[0xFE] = (u8)crc; s[0xFF] = (u8)(crc >> 8);
+    }
+}
 static void nvram_init(void) {
     nvram = os_mem_alloc(0, 0x40000);
     nds_zero(nvram, 0x40000);
@@ -138,13 +163,10 @@ static void nvram_init(void) {
         u8 *u = nvram + 0x3FE00 + 0x100 * k;
         nds_copy(u, DS(0x027FFC80u), 0x70);
         u[0x70] = (u8)k; /* compteur des deux copies */
-        u32 crc = 0xFFFF;
-        for (int i = 0; i < 0x70; i++) {
-            crc ^= u[i];
-            for (int b = 0; b < 8; b++) crc = crc & 1 ? (crc >> 1) ^ 0xA001 : crc >> 1;
-        }
+        u16 crc = crc16(u, 0x70, 0xFFFF);
         u[0x72] = (u8)crc; u[0x73] = (u8)(crc >> 8);
     }
+    if (nds_wfc_profile) wfc_profile(nvram + 0x3FA00);
 }
 static void nvram_fifo(u32 data) {
     static u32 w[8], cmd;

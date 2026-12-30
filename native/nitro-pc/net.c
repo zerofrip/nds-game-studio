@@ -297,6 +297,8 @@ static void menu_shortcut(void) {
 
 /* appele par irq_deliver, comme l'interruption de la FIFO du processeur ARM7 sur la console */
 void net_irq(void) {
+    extern void wfc_irq(void);
+    wfc_irq(); /* Nintendo Wi-Fi Connection (wfc.c): nothing unless the game's WM functions are named wfc_wm_* */
     menu_shortcut();
     if (!ready) return;
     net_pump();
