@@ -148,6 +148,8 @@ int os_file_save(const char *path, const void *data, u32 size) {
 
 /* ------------------------------------------------------------------ processus */
 void os_exit(u32 code) { ExitProcess(code); }
+int os_restart(u32 param) { return 0; }
+u32 os_restart_param(void) { return 0; }
 
 void os_stderr_write(const void *buf, u32 size) {
     unsigned long written;

@@ -26,7 +26,7 @@ and carries the game's TCP and UDP over the platform's sockets.
 | W1 | `os_tcp_*` on the 3DS over soc:U (non-blocking, as `os_posix.c`); soc:U opened at the first use, closed by `os_exit` | done; checked on a New 3DS: connect, send and receive with a PC on the LAN |
 | W2 | `net.c` (local wireless over TCP) usable on the 3DS: `--net-port` / `--net-join` in `args_<code>.txt` | code shared with the PC; a game-level test needs two runtimes (two consoles, or a console and the PC build): user operation |
 | W3 | WM infrastructure functions (scan, connect, DCF) located and replaced; the NAT over `os_tcp_*` and `os_udp_*`; first target: the game's Wi-Fi connection test against a test server on the LAN | Pokemon Black 2: done (ARP, DHCP, DNS, ICMP echo, TCP, UDP; checked on a New 3DS, below). Still to do: HeartGold |
-| W4 | the servers: the owner chose Wiimmfi. Its DNS (`--wfc-dns`), and the game's host names and login URL rewritten in memory (`--wfc-text`), as Wiimmfi's own DS patch does | Pokemon Black 2: login, GameSpy profile server and the Mystery Gift list work (below). Open: receiving the gift crashed the runtime (a DMA from an invalid address) |
+| W4 | the servers: the owner chose Wiimmfi. Its DNS (`--wfc-dns`), and the game's host names and login URL rewritten in memory (`--wfc-text`) | Pokemon Black 2: login, GameSpy profile server and Mystery Gift work, from the menu to the gift and back to the title (below). Not tested yet: play between two consoles (UDP between players) |
 
 ## Variables (W3/W4)
 
@@ -78,15 +78,21 @@ https://nas.nintendowifi.net=http://nas.wiimmfi.de
   test server on the LAN (`--wfc-host *.nintendowifi.net=<PC>:8080`), then opens the HTTPS login to
   `nas.nintendowifi.net`; with no login server it disconnects cleanly and shows "Communication error.".
 - Wiimmfi (W4): its HTTPS servers refuse the DS's SSL 3.0 and RC4 (handshake failure), so the login has to go over
-  plain HTTP to `nas.wiimmfi.de`, the way Wiimmfi's own DS patch does it. Its DNS (95.217.77.181) answers
+  plain HTTP to `nas.wiimmfi.de`, which Wiimmfi serves too (checked). Its DNS (95.217.77.181) answers
   `conntest.nintendowifi.net` (there is no `conntest.wiimmfi.de`) but not `*.available.gs.nintendowifi.net`, hence the
   `.gs.` rewrite; the `*.gs.wiimmfi.de` names also resolve through the public DNS. For Pokemon Black 2's Mystery Gift,
   Wiimmfi's login answer points to another service's host, which only the public DNS knows: hence the fallback of
   `--wfc-dns`.
 - Checked on a New 3DS (Pokemon Black 2, Mystery Gift, GET VIA NINTENDO WFC, on a copy of the save, Wiimmfi): login
   (`Wi-Fi User Information ... saved`), the availability check (UDP), the GameSpy profile server (TCP 29900), and the
-  list of gifts ("The Mythical Pokemon Genesect!"). Choosing the gift crashed the runtime: a DMA whose source is
-  0x14CE7ED9, not a DS address (open).
+  gifts themselves (Genesect, Keldeo and a third one, received and saved in the copy).
+- The Wonder Card viewer (shown after a gift, and in the card album, offline too) has a bug of the game: at 0x021BCC24
+  it passes a palette's colors where the palette's header is expected, and two colors become the source address of a
+  DMA (0x14CE7ED9 for Genesect, another one for each Pokemon). The right colors are written just after, so a DS shows
+  nothing; the runtime stopped there. `nds_dma_bus`: such a DMA reads zeros.
+- After a gift the game restarts the console (OS_ResetSystem) to go back to its title. `nds_soft_reset`: on the 3DS the
+  runtime writes the save and has the loader start the same 3dsx again (about 10 seconds); before, the screen stayed
+  white. Not on the PC and the Mac.
 - The game writes its Nintendo Wi-Fi Connection user ID into the NVRAM. With `nds_wfc_profile` the runtime keeps the
   NVRAM's Wi-Fi part (0x3F000-0x3FDFF) in `<save>.wfc` next to the save; without it each start was a new console and
   the game asked to replace the user information in its save (which would lose its friend list).

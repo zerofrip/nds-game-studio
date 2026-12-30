@@ -83,6 +83,21 @@ static u32 gx_fifo_cond; /* GXSTAT bits 30-31 ecrits par le jeu (nds_gxfifo_irq)
 /* ------------------------------------------------------------------ DMA */
 static u8 dma_on[4]; /* nds_old_sdk : une copie immediate part quand le canal s'active, pas a chaque ecriture de son controle */
 
+/* nds_dma_bus (patches.json): a DMA whose source is not DS memory reads zeros, as from an empty bus, instead of stopping
+ * the runtime. Pokemon Black 2's Wonder Card viewer (0x021bcc24) passes a palette's colors where the palette's header
+ * is expected, so two colors become the source address; the right colors are written just after. The regions are those
+ * nds_start reserves, without the empty GBA slot (not mapped on the 3DS). */
+extern const u32 nds_dma_bus;
+static int dma_src_ok(u32 src, u32 n, int sstep, int unit) {
+    static const u32 region[][2] = {{0x01FF0000u, 0x02000000u}, {0x02000000u, 0x04000000u}, {0x04000000u, 0x04200000u},
+                                    {0x05000000u, 0x05001000u}, {0x06000000u, 0x06A00000u}, {0x07000000u, 0x07001000u}};
+    s64 a = src, z = (s64)src + (s64)(n - 1) * sstep; /* first and last unit */
+    s64 lo = a < z ? a : z, hi = (a < z ? z : a) + unit;
+    for (u32 k = 0; k < sizeof region / sizeof region[0]; k++)
+        if (lo >= region[k][0] && hi <= region[k][1]) return 1;
+    return lo >= 0x01FF0000u && hi <= 0x04000000u; /* ITCM and main memory are next to each other */
+}
+
 static void dma_run(int i) {
     u32 base = IO + 0xB0 + i * 12;
     u32 src = REG32(base), dst = REG32(base + 4), cnt = REG32(base + 8);
@@ -103,6 +118,16 @@ static void dma_run(int i) {
 #endif
     if (src < 0x01FF0000u || dst < 0x01FF0000u) {
         /* MI_StopDma lance une copie vide pour arreter le canal */
+    } else if (nds_dma_bus && !dma_src_ok(src, n, sstep, step)) {
+        static int told;
+        if (told < 4) { told++; nds_log("dma%d: %x is not DS memory, zeros to %x (%u units)", i, src, dst, n); }
+        int gx = mode == 7 || (dst >= IO + 0x400 && dst < IO + 0x600);
+        for (u32 k = 0; k < n; k++, src += sstep) {
+            if (gx) gx_fifo_word(0);
+            else if (w32) *(volatile u32 *)DS(dst) = 0;
+            else *(volatile u16 *)DS(dst) = 0;
+            if (!gx) dst += dstep;
+        }
     } else if (mode == 7|| (dst >= IO + 0x400 && dst < IO + 0x600)) {
         extern const u32 nds_gx_fast;
         if (nds_gx_fast && sstep == 4) {

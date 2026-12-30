@@ -246,6 +246,10 @@ void arm7_fifo_send(u32 word) {
         io_raise(1u << 18);
         return;
     }
+    /* nds_soft_reset (patches.json): OS_ResetSystem asks the ARM7 to restart the console (command 0x10), with its parameter
+     * at 0x02FFFC20 (TwlSDK). Pokemon Black 2 goes back to its title this way after a Mystery Gift. */
+    extern const u32 nds_soft_reset;
+    if (nds_soft_reset && tag == 12 && data == 0x1000 && os_restart(REG32(0x02FFFC20u))) return;
     if (logged++ < 40) nds_log("pxi tag=%u err=%u data=%x", tag, (word >> 5) & 1, data);
 }
 

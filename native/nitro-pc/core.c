@@ -606,6 +606,8 @@ void nds_start(void) {
     load_file(rom);
     nds_code_map_init();
     load_arm9();
+    extern const u32 nds_soft_reset;
+    if (nds_soft_reset) REG32(0x02FFFC20u) = os_restart_param(); /* read by OS_GetResetParameter */
     arm7_init();
     io_init();
     present_init();

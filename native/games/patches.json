@@ -5714,6 +5714,8 @@
    "nds_stack_reuse": "1",
    "nds_nvram": "1",
    "nds_wfc_profile": "1",
+   "nds_dma_bus": "1",
+   "nds_soft_reset": "1",
    "nds_twl_shared": "1",
    "nds_tp_validity": "1",
    "nds_gxfifo_irq": "1",

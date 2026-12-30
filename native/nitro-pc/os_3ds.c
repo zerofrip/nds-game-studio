@@ -105,6 +105,7 @@ extern const u32 nds_3ds_scale;
 int os_screen_scale;
 
 void nds_start(void);
+static int is_restarted(void);
 int main(void) {
     osSetSpeedupEnable(true); /* New 3DS: 804 MHz and the L2 cache */
     APT_SetAppCpuTimeLimit(80); /* core 1 for helper threads */
@@ -113,7 +114,7 @@ int main(void) {
     gfxSetDoubleBuffering(GFX_BOTTOM, false);
     mkdir("sdmc:/nds2cia", 0777);
     LightLock_Init(&log_lock);
-    log_file = fopen(LOG_PATH, "w");
+    log_file = fopen(LOG_PATH, is_restarted() ? "a" : "w"); /* a soft reset goes on in the same log */
     svcDuplicateHandle(&proc, CUR_PROCESS_HANDLE);
     if (log_file) fprintf(log_file, "nds2cia: heap %lu KB, linear heap %lu KB, application memory %lu KB\n",
                           __ctru_heap_size >> 10, __ctru_linear_heap_size >> 10, osGetMemRegionSize(MEMREGION_APPLICATION) >> 10);
@@ -408,6 +409,66 @@ int os_file_save(const char *path, const void *data, u32 size) {
 static int audio_open;
 static int soc_state; /* soc:U (TCP, below): 0 not tried, 1 open, -1 failed */
 static volatile int launcher_stop, exiting;
+/* Soft reset: the program starts again. As a 3dsx, the Homebrew Launcher's loader (Rosalina's "hb:ldr" port: command 2 the
+ * file to start next, command 3 its arguments) starts this same file with the game's parameter; the title that carries
+ * the 3dsx is relaunched by APT. */
+#define RESTART_ARG "--reset-param="
+extern int __system_argc;
+extern char **__system_argv;
+static int restarting;
+static u32 restart_value;
+
+u32 os_restart_param(void) {
+    for (int i = 1; __system_argv && i < __system_argc; i++)
+        if (!strncmp(__system_argv[i], RESTART_ARG, sizeof RESTART_ARG - 1))
+            return strtoul(__system_argv[i] + sizeof RESTART_ARG - 1, 0, 16);
+    return 0;
+}
+
+static int is_restarted(void) {
+    for (int i = 1; __system_argv && i < __system_argc; i++)
+        if (!strncmp(__system_argv[i], RESTART_ARG, sizeof RESTART_ARG - 1)) return 1;
+    return 0;
+}
+
+static Result hbldr_send(Handle port, u32 command, const void *data, u32 size, u32 buffer) {
+    uint32_t *c = getThreadCommandBuffer();
+    c[0] = IPC_MakeHeader(command, 0, 2);
+    c[1] = IPC_Desc_StaticBuffer(size, buffer);
+    c[2] = (u32)data;
+    Result r = svcSendSyncRequest(port);
+    return R_FAILED(r) ? r : (Result)c[1];
+}
+
+static void restart_prepare(void) {
+    if (envIsHomebrew()) {
+        static char path[0x400];
+        static union { u32 argc; char text[0x400]; } args; /* the count, then the strings one after the other */
+        const char *self = __system_argc > 0 && __system_argv ? __system_argv[0] : 0;
+        if (!self || strncmp(self, "sdmc:/", 6) || strlen(self) > 0x300) return; /* back to the launcher */
+        strcpy(path, self + 5);
+        args.argc = 2;
+        char *p = args.text + 4;
+        strcpy(p, self);
+        p += strlen(self) + 1;
+        snprintf(p, 32, RESTART_ARG "%08lx", (unsigned long)restart_value);
+        Handle port;
+        if (R_FAILED(svcConnectToPort(&port, "hb:ldr"))) return;
+        Result r = hbldr_send(port, 2, path, strlen(path) + 1, 0);
+        if (R_SUCCEEDED(r)) r = hbldr_send(port, 3, args.text, sizeof args, 1);
+        svcCloseHandle(port);
+        if (R_FAILED(r)) return;
+    }
+    aptSetChainloaderToSelf();
+}
+
+int os_restart(u32 param) {
+    restart_value = param;
+    restarting = 1;
+    os_exit(0);
+    return 1;
+}
+
 void os_exit(u32 code) {
     /* one caller only: a second one (another thread failing meanwhile) waits for the process to end */
     if (__atomic_exchange_n(&exiting, 1, __ATOMIC_SEQ_CST)) {
@@ -436,7 +497,7 @@ void os_exit(u32 code) {
     FILE *f = log_file;
     log_file = 0;
     LightLock_Unlock(&log_lock);
-    if (f) { fprintf(f, "exit %u\n", (unsigned)code); fclose(f); }
+    if (f) { fprintf(f, restarting ? "restart, parameter %x\n" : "exit %u\n", (unsigned)(restarting ? restart_value : code)); fclose(f); }
     /* Back to the Homebrew Launcher through libctru's exit(), which also closes APT and the other services: ending the
      * process with svcExitProcess alone left the launcher's netloader unable to accept a connection afterwards (checked
      * on a New 3DS). The DSP and the GPU are released first. The game, render and sound threads are still running
@@ -446,6 +507,7 @@ void os_exit(u32 code) {
     if (soc_state > 0) socExit();
     int pica_exit(void);
     if (pica_exit()) gfxExit(); /* gx3d_pica.c: the render thread uses the GPU; still busy, GSP is left to the end of the process */
+    if (restarting) restart_prepare();
     exit((int)code);
 }
 
@@ -798,7 +860,7 @@ void os_tcp_close(u32 s) { close((int)s); }
 
 u32 os_udp_open(void) {
     if (!soc_up()) return OS_NO_SOCKET;
-    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP); /* soc:U wants protocol 0, as for TCP above */
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP); /* protocol 0 as for TCP above, and no bind: with IPPROTO_UDP and a bind to port 0 no query left the console (which of the two was not looked into) */
     if (s < 0) return OS_NO_SOCKET;
     fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
     return (u32)s;

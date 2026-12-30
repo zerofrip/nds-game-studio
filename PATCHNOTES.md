@@ -477,13 +477,17 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   `args_IREO.txt` (`*.domain` covers its sub-domains). Checked on a New 3DS with a test server on the LAN: Mystery
   Gift, GET VIA NINTENDO WFC, the game's connection test reaches the server, then the login to Nintendo's (closed)
   server fails and the game shows "Communication error." and goes on. A replacement server is the next stage.
-- Pokemon Black 2 (IREO), Nintendo Wi-Fi Connection with Wiimmfi: the game logs in to Wiimmfi and shows the Mystery
-  Gift list. Three settings in `args_IREO.txt` choose the service (`--wfc-dns`, and `--wfc-text`, which rewrites the
-  game's server names and login address in memory, as Wiimmfi's own DS patch does: Wiimmfi refuses the DS's old SSL);
+- Pokemon Black 2 (IREO), Nintendo Wi-Fi Connection with Wiimmfi: the game logs in to Wiimmfi and receives Mystery
+  Gifts. Three settings in `args_IREO.txt` choose the service (`--wfc-dns`, and `--wfc-text`, which rewrites the
+  game's server names and login address in memory: Wiimmfi's secure login refuses the DS's old SSL, its plain one works);
   the router now also carries UDP (GameSpy). The game's Wi-Fi user ID is kept next to the save (`<save>.wfc`), so it no
   longer asks to replace its Wi-Fi user information at each start. Its thread stacks are 128 KB instead of 256 KB (the
-  deepest used 5.6 KB): with about 15 threads online the memory ran out. Still open: receiving a gift crashes. Windows:
-  the runtime builds again (`os_tcp_send` used undefined error names).
+  deepest used 5.6 KB): with about 15 threads online the memory ran out. Windows: `os_tcp_send` used undefined error
+  names, which stopped the build.
+- Pokemon Black 2 (IREO): the Wonder Card (after a Mystery Gift, and in the card album) no longer stops the game on the
+  3DS (`nds_dma_bus`: a copy from an address that is not DS memory reads zeros, as on the console), and the game goes
+  back to its title after a gift instead of a white screen (`nds_soft_reset`: the runtime writes the save and starts
+  the game again; 3DS only for now).
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

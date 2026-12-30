@@ -173,6 +173,8 @@ int os_file_save(const char *path, const void *data, u32 size) {
 /* ------------------------------------------------------------------ processus */
 /* _exit et pas exit : les autres fils (rendu, son) tournent encore, aucun destructeur ne doit passer sous eux */
 void os_exit(u32 code) { _exit((int)code); }
+int os_restart(u32 param) { return 0; }
+u32 os_restart_param(void) { return 0; }
 
 void os_stderr_write(const void *buf, u32 size) { write_all(2, buf, size); }
 

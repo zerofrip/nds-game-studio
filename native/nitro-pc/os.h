@@ -45,6 +45,11 @@ void os_rom_read(void *dst, u32 pos, u32 size);
 
 /* ------------------------------------------------------------------ processus */
 void os_exit(u32 code);
+/* The game's soft reset (nds_soft_reset): starts the program again, with this parameter for the game; does not return.
+ * 0 where the platform cannot (the PC and Mac layers for now). */
+int os_restart(u32 param);
+/* The parameter os_restart gave to this run, 0 for a first start. */
+u32 os_restart_param(void);
 /* Journal : ecrit sur la sortie d'erreur. */
 void os_stderr_write(const void *buf, u32 size);
 /* Commandes du launcher sur l'entree standard. Renvoie le nombre d'octets lus (au moins 1), ou 0 si l'entree est fermee. */
