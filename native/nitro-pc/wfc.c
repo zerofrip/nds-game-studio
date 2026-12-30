@@ -1,5 +1,5 @@
 /* Nintendo Wi-Fi Connection (infrastructure mode) for the games whose WM functions are named wfc_wm_* in
- * patches.json (Pokemon Black 2).
+ * patches.json (Pokemon Black 2), or wcm_* (Pokemon HeartGold, whose local wireless shares them: end of the file).
  *
  * The game's own WCM, IP stack (CPS), SSL and DWC run unchanged; this file plays the part of the wireless hardware.
  * A scan finds one virtual access point (an open network that answers to the SSID the game looks for); after the
@@ -761,7 +761,11 @@ void wfc_irq(void) {
     nds_lr = saved_lr;
 }
 
-/* ------------------------------------------------------------------ the WM functions (TwlSDK layouts, as read in Pokemon Black 2) */
+/* ------------------------------------------------------------------ the WM functions (layouts as read in Pokemon Black 2
+ * and Pokemon HeartGold: the same in both SDKs, except the shared area) */
+extern const u32 nds_twl_shared;
+#define SHARED_MAC (nds_twl_shared ? 0x02FFFCF4u : 0x027FFCF4u)
+
 u32 wfc_wm_init(u32 buf, u32 dma) {
     if (!active) {
         active = 1;
@@ -771,11 +775,11 @@ u32 wfc_wm_init(u32 buf, u32 dma) {
     patch_texts();
     status = buf;
     set_state(ST_READY);
-    nds_copy(ds_mac, DS(0x2FFFCF4), 6);
+    nds_copy(ds_mac, DS(SHARED_MAC), 6);
     if (!(ds_mac[0] | ds_mac[1] | ds_mac[2] | ds_mac[3] | ds_mac[4] | ds_mac[5])) {
         static const u8 own[6] = {0x00, 0x09, 0xBF, 0x4E, 0x32, 0x43};
         nds_copy(ds_mac, own, 6);
-        nds_copy(DS(0x2FFFCF4), own, 6);
+        nds_copy(DS(SHARED_MAC), own, 6);
     }
     if (logging) nds_log("wfc: init, %u host names redirected", host_count);
     return E_SUCCESS;
@@ -936,3 +940,68 @@ u32 wfc_wm_set_mp_data(void) { return local_call("set_mp_data"); }
 u32 wfc_wm_end_mp(void) { return local_call("end_mp"); }
 u32 wfc_wm_set_game_info(void) { return local_call("set_game_info"); }
 u32 wfc_wm_measure_channel(void) { return local_call("measure_channel"); }
+
+/* ------------------------------------------------------------------ WM functions shared with the local wireless (NitroSDK)
+ * Pokemon HeartGold calls the same WM functions from its infrastructure library (WCM) and from its local wireless
+ * (net.c). WCM passes callbacks of its own code: patches.json gives its range (values nds_wcm_start, nds_wcm_end), and
+ * a call with such a callback comes here. The others are the local wireless: net.c for the functions it has, and for
+ * the rest the answer of a console with nobody around. The game needs it at its main menu already, which listens for
+ * a gift nearby (initialize, scan, reset, end) and stops for good if a step is refused. */
+extern const u32 nds_wcm_start, nds_wcm_end;
+u32 net_wm_done(u32 cb, u16 api); /* net.c: calls cb with (api, success) at the next interrupt; returns "operating" */
+u32 WM_Init(u32 buf, u32 dma);
+u32 WM_Enable(u32 cb);
+u32 WM_PowerOn(u32 cb);
+u32 WM_Reset(u32 cb);
+u32 WM_End(u32 cb);
+u32 WM_EndScan(u32 cb);
+u32 WM_StartConnectEx(u32 cb, u32 bss, u32 ssid, u32 power_save, u32 auth);
+u32 WM_Disconnect(u32 cb, u32 aid);
+
+enum { E_ILLEGAL = 3, API_INITIALIZE = 0, API_SET_GAMEINFO = 24 };
+static int wcm_on;  /* WCM has started the wireless (its first call with a callback) and not finished it */
+static u32 wm_buf;  /* the game's WM buffer from WM_Init to WM_Finish or WM_End: whose it is shows at the first callback */
+
+static int from_wcm(u32 cb) { return cb - nds_wcm_start < nds_wcm_end - nds_wcm_start; }
+static int for_wcm(u32 cb) { return wcm_on && from_wcm(cb); }
+static u32 local_done(u32 cb, u16 api) { return wm_buf && !wcm_on ? net_wm_done(cb, api) : E_ILLEGAL; }
+
+u32 wcm_init(u32 buf, u32 dma) { wcm_on = 0; wm_buf = buf; return WM_Init(buf, dma); }
+u32 wcm_initialize(u32 buf, u32 cb, u32 dma) { wcm_init(buf, dma); return local_done(cb, API_INITIALIZE); }
+u32 wcm_set_ind_callback(u32 cb) {
+    if (!wm_buf) return E_ILLEGAL;
+    if (!from_wcm(cb)) return wcm_on ? E_ILLEGAL : E_SUCCESS;
+    if (!wcm_on) { wfc_wm_init(wm_buf, 0); wcm_on = 1; }
+    return wfc_wm_set_ind_callback(cb);
+}
+u32 wcm_finish(void) {
+    if (!wm_buf) return E_ILLEGAL;
+    wm_buf = 0;
+    if (!wcm_on) return E_SUCCESS;
+    wcm_on = 0;
+    return wfc_wm_finish();
+}
+u32 wcm_end(u32 cb) { wm_buf = 0; wcm_on = 0; return WM_End(cb); } /* WCM does not call it */
+u32 wcm_status(void) { return wcm_on ? wfc_wm_status() : wm_buf; } /* the local wireless clears a field of the block */
+
+/* where the players' data would be reported (port, callback, argument): there are none (net.c shares data another way) */
+u32 wcm_set_port_callback(void) { return wm_buf && !wcm_on ? E_SUCCESS : E_ILLEGAL; }
+
+u32 wcm_enable(u32 cb) { return for_wcm(cb) ? wfc_wm_enable(cb) : WM_Enable(cb); }
+u32 wcm_disable(u32 cb) { return for_wcm(cb) ? wfc_wm_disable(cb) : local_done(cb, API_DISABLE); }
+u32 wcm_power_on(u32 cb) { return for_wcm(cb) ? wfc_wm_power_on(cb) : WM_PowerOn(cb); }
+u32 wcm_power_off(u32 cb) { return for_wcm(cb) ? wfc_wm_power_off(cb) : local_done(cb, API_POWER_OFF); }
+u32 wcm_reset(u32 cb) { return for_wcm(cb) ? wfc_wm_reset(cb) : WM_Reset(cb); }
+u32 wcm_start_scan_ex(u32 cb, u32 param) { return for_wcm(cb) ? wfc_wm_start_scan_ex(cb, param) : E_ILLEGAL; }
+u32 wcm_end_scan(u32 cb) { return for_wcm(cb) ? wfc_wm_end_scan(cb) : WM_EndScan(cb); }
+u32 wcm_start_connect_ex(u32 cb, u32 bss, u32 ssid, u32 power_save, u32 auth) {
+    return for_wcm(cb) ? wfc_wm_start_connect_ex(cb, bss, ssid, power_save, auth) : WM_StartConnectEx(cb, bss, ssid, power_save, auth);
+}
+u32 wcm_disconnect(u32 cb, u32 aid) { return for_wcm(cb) ? wfc_wm_disconnect(cb, aid) : WM_Disconnect(cb, aid); }
+u32 wcm_start_dcf(u32 cb, u32 buf, u32 size) { return for_wcm(cb) ? wfc_wm_start_dcf(cb, buf, size) : E_ILLEGAL; }
+u32 wcm_set_dcf_data(u32 cb, u32 dst, u32 data, u32 size) { return for_wcm(cb) ? wfc_wm_set_dcf_data(cb, dst, data, size) : E_ILLEGAL; }
+u32 wcm_end_dcf(u32 cb) { return for_wcm(cb) ? wfc_wm_end_dcf(cb) : E_ILLEGAL; }
+u32 wcm_set_wep_key_ex(u32 cb) { return for_wcm(cb) ? wfc_wm_set_wep_key_ex(cb) : E_ILLEGAL; }
+u32 wcm_set_game_info(u32 cb) { return local_done(cb, API_SET_GAMEINFO); }
+u32 wcm_set_beacon_ind(u32 cb) { return for_wcm(cb) ? wfc_wm_set_beacon_ind(cb) : local_done(cb, API_SET_BEACON_IND); }
+u32 wcm_set_lifetime(u32 cb) { return for_wcm(cb) ? wfc_wm_set_lifetime(cb) : local_done(cb, API_SET_LIFETIME); }

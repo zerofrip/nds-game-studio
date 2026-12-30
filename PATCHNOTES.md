@@ -488,6 +488,9 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   3DS (`nds_dma_bus`: a copy from an address that is not DS memory reads zeros, as on the console), and the game goes
   back to its title after a gift instead of a white screen (`nds_soft_reset`: the runtime writes the save and starts
   the game again; 3DS only for now).
+- Pokemon HeartGold (IPKE), Nintendo Wi-Fi Connection with Wiimmfi: the game logs in and receives Mystery Gifts, then
+  goes back to its title. The settings are those of Pokemon Black 2, in `args_IPKE.txt` (native/WIFI.md). Its thread
+  stacks are 128 KB instead of 1 MB and used again by later threads: online, the memory ran out.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

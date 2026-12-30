@@ -246,10 +246,18 @@ void arm7_fifo_send(u32 word) {
         io_raise(1u << 18);
         return;
     }
+    /* nds_wvr (patches.json): before its wireless (Nintendo WFC too), the game hands VRAM to the ARM7's wireless code and
+     * waits for the answer (command 0x10000 start, 0x20000 end; answer: the command and 0, success) */
+    extern const u32 nds_wvr;
+    if (nds_wvr && tag == 15 && (data == 0x10000 || data == 0x20000)) {
+        io_fifo_push(15u | (data << 6));
+        io_raise(1u << 18);
+        return;
+    }
     /* nds_soft_reset (patches.json): OS_ResetSystem asks the ARM7 to restart the console (command 0x10), with its parameter
-     * at 0x02FFFC20 (TwlSDK). Pokemon Black 2 goes back to its title this way after a Mystery Gift. */
-    extern const u32 nds_soft_reset;
-    if (nds_soft_reset && tag == 12 && data == 0x1000 && os_restart(REG32(0x02FFFC20u))) return;
+     * at 0x027FFC20 (0x02FFFC20 for TwlSDK). Pokemon Black 2 goes back to its title this way after a Mystery Gift. */
+    extern const u32 nds_soft_reset, nds_twl_shared;
+    if (nds_soft_reset && tag == 12 && data == 0x1000 && os_restart(REG32(nds_twl_shared ? 0x02FFFC20u : 0x027FFC20u))) return;
     if (logged++ < 40) nds_log("pxi tag=%u err=%u data=%x", tag, (word >> 5) & 1, data);
 }
 

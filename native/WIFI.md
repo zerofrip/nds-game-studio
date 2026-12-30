@@ -25,8 +25,8 @@ and carries the game's TCP and UDP over the platform's sockets.
 |---|---|---|
 | W1 | `os_tcp_*` on the 3DS over soc:U (non-blocking, as `os_posix.c`); soc:U opened at the first use, closed by `os_exit` | done; checked on a New 3DS: connect, send and receive with a PC on the LAN |
 | W2 | `net.c` (local wireless over TCP) usable on the 3DS: `--net-port` / `--net-join` in `args_<code>.txt` | code shared with the PC; a game-level test needs two runtimes (two consoles, or a console and the PC build): user operation |
-| W3 | WM infrastructure functions (scan, connect, DCF) located and replaced; the NAT over `os_tcp_*` and `os_udp_*`; first target: the game's Wi-Fi connection test against a test server on the LAN | Pokemon Black 2: done (ARP, DHCP, DNS, ICMP echo, TCP, UDP; checked on a New 3DS, below). Still to do: HeartGold |
-| W4 | the servers: the owner chose Wiimmfi. Its DNS (`--wfc-dns`), and the game's host names and login URL rewritten in memory (`--wfc-text`) | Pokemon Black 2: login, GameSpy profile server and Mystery Gift work, from the menu to the gift and back to the title (below). Not tested yet: play between two consoles (UDP between players) |
+| W3 | WM infrastructure functions (scan, connect, DCF) located and replaced; the NAT over `os_tcp_*` and `os_udp_*`; first target: the game's Wi-Fi connection test against a test server on the LAN | Pokemon Black 2: done (ARP, DHCP, DNS, ICMP echo, TCP, UDP; checked on a New 3DS, below). HeartGold: done (its WM library is shared with the local wireless, below) |
+| W4 | the servers: the owner chose Wiimmfi. Its DNS (`--wfc-dns`), and the game's host names and login URL rewritten in memory (`--wfc-text`) | Pokemon Black 2: login, GameSpy profile server and Mystery Gift work, from the menu to the gift and back to the title (below). HeartGold: login and Mystery Gift work the same way. Not tested yet: HeartGold's own online play, and play between two consoles (UDP between players) |
 
 ## Variables (W3/W4)
 
@@ -43,7 +43,7 @@ The servers are not built in: arguments in `args_<code>.txt` (one per line), so 
   (not longer than `<from>`). Applied when the wireless starts and at each name lookup, so overlays loaded later are
   covered.
 
-Wiimmfi (owner's choice, values of 2026-12-30), in `args_IREO.txt`:
+Wiimmfi (owner's choice, values of 2026-12-30), in `args_IREO.txt` (Black 2) and `args_IPKE.txt` (HeartGold), the same values:
 
 ```
 --wfc-dns
@@ -98,3 +98,25 @@ https://nas.nintendowifi.net=http://nas.wiimmfi.de
   the game asked to replace the user information in its save (which would lose its friend list).
 - Online, Pokemon Black 2 has about 15 threads; with 256 KB host stacks its heap ran out (`pile impossible`). The
   deepest of them used 5.6 KB (measured on the console), so `nds_thread_stack` is 128 KB now.
+
+### HeartGold (IPKE)
+
+- NitroSDK: one WM library (0x020de248-0x020e0e94) serves the local wireless and the infrastructure connection. The
+  `wcm_*` functions of `wfc.c` choose by the callback: one inside the game's WCM library (`nds_wcm_start` to
+  `nds_wcm_end`) goes to the virtual access point, any other one gets a local answer or `net.c`'s.
+- The main menu itself listens for local gifts at each start, through the local wireless: without a complete
+  answer (WM_Initialize, WM_SetPortCallback) it waited forever.
+- Before going online the game asks the ARM7 for the wireless video memory (WVR, PXI tag 15) and waits:
+  `nds_wvr` answers it.
+- `nds_irq_mode`: OS_Sleep's alarm lives on the sleeping thread's stack. Without the processor's interrupt mode in the
+  handler, the thread it wakes ran before the handler ended and reused that stack; the handler then put the dead alarm
+  back in the alarm list, and the list's links overwrote the DHCP transaction number: every offer was refused.
+- Its threads are created again for each connection: `nds_thread_stack` 128 KB and `nds_stack_reuse`, as in Black 2
+  (with 1 MB each the memory ran out just after DHCP).
+- The WM association handler's switch checks its upper bound first (`cmp #N; bgt; cmp #0; addge pc`): `arm2c.py` reads it
+  under `switch_more_bounds`.
+- Checked on a New 3DS on a copy of the save, with Wiimmfi: login, gift list, the gift received and saved, the Wonder
+  Card, the restart (`nds_soft_reset`) back to the title and the main menu. The gift's server is reached over the game's
+  own SSL (port 443).
+- Also checked: GET VIA WIRELESS (it searches, finds nothing and goes back to its menu), and the saved game in the field
+  at full speed. Not checked: GET FROM A FRIEND and the game's own online play (trades, battles).

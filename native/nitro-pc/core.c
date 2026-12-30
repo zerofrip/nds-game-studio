@@ -607,7 +607,7 @@ void nds_start(void) {
     nds_code_map_init();
     load_arm9();
     extern const u32 nds_soft_reset;
-    if (nds_soft_reset) REG32(0x02FFFC20u) = os_restart_param(); /* read by OS_GetResetParameter */
+    if (nds_soft_reset) REG32(0x027FFC20u) = os_restart_param(); /* read by OS_GetResetParameter; io_init copies the page for TwlSDK */
     arm7_init();
     io_init();
     present_init();

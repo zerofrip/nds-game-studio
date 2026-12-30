@@ -327,6 +327,11 @@ void net_irq(void) {
         }
     }
     /* un rappel peut en poster d'autres : ils attendent l'interruption suivante */
+    /* games whose local wireless shares the WM functions with WCM (wfc.c): the callbacks run on the interrupt's own stack,
+     * the interrupted function may be using the one below nds_sp */
+    extern const u32 nds_wcm_end;
+    u32 saved_sp = nds_sp, saved_lr = nds_lr;
+    if (nds_wcm_end && queue_r != queue_w) nds_sp = nds_dtcm_base() + 0x3F80u;
     u32 end = queue_w;
     while (queue_r != end) {
         Pending *p = &queue[queue_r % QUEUE];
@@ -337,6 +342,7 @@ void net_irq(void) {
         nds_copy(data, p->data, sizeof data);
         ((Fn)nds_call_target(p->cb))(HOST2DS(data), 0, 0, 0);
     }
+    if (nds_wcm_end) { nds_sp = saved_sp; nds_lr = saved_lr; }
 }
 
 /* ------------------------------------------------------------------ WM : demarrage et arret */
@@ -345,6 +351,7 @@ u32 WM_Enable(u32 cb) { net_start(); post(cb, 3, WM_OK); return WM_OPERATING; }
 u32 WM_PowerOn(u32 cb) { post(cb, 5, WM_OK); return WM_OPERATING; }
 u32 WM_Reset(u32 cb) { close_all(); post(cb, 1, WM_OK); return WM_OPERATING; }
 u32 WM_End(u32 cb) { close_all(); post(cb, 2, WM_OK); return WM_OPERATING; }
+u32 net_wm_done(u32 cb, u16 api) { post(cb, api, WM_OK); return WM_OPERATING; } /* for wfc.c */
 /* la partie telechargee n'est pas prise en charge : le jeu l'apprend ici et revient a son menu */
 u32 WM_Initialize(u32 buf, u32 cb, u32 dma) { return WM_FAILED; }
 u32 WM_GetAllowedChannel(void) { return 0x2082; }

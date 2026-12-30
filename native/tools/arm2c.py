@@ -222,7 +222,8 @@ class Lifter:
         # untranslated before (Pokemon HeartGold stopped at the start of the field): the upper bound a copy of the lower
         # bound register minus a constant (adds rH, rB, #0 ; subs rH, #m ; cmp rK, rH ; bgt ... subs rB, #k ;
         # subs rI, rK, rB ; bmi: k - m + 1 cases), and both bounds from the literal pool (ldr rH, =H ; cmp rK, rH ;
-        # bgt ; ldr rI, =L ; adds rI, rK, rI ; bmi: H + L + 1 cases)
+        # bgt ; ldr rI, =L ; adds rI, rK, rI ; bmi: H + L + 1 cases); and an ARM switch whose upper bound comes before
+        # a test of the lower one (jump_table)
         self.switch_more_bounds = False
         self.eh_end_catch = None  # adresse de __end_catch : le jeu lance de vraies exceptions C++ (NDS_EH du PRELUDE)
         self.hook_all = False  # chaque fonction traduite passe par HOOK_ENTRY : un mod peut la remplacer
@@ -933,6 +934,13 @@ class Lifter:
         creg, count = self.table_limit(ins)
         base = ins.address + (4 if self.cur_thumb else 8)
         bounded = True  # count = number of index values (cmp); else words of the table found by the scans below
+        if self.switch_more_bounds and not self.cur_thumb and creg == reg and count == 1 and ins.mnemonic == "addge":
+            # cmp rX, #N ; bgt ; cmp rX, #0 ; addge pc, pc, rX, lsl #2: N + 1 entries, some of them not a "b"
+            # (a table was cut there: Pokemon HeartGold's WCM, connection state 6)
+            seq = [i for i in self.recent if i.address < ins.address][-3:]
+            if (len(seq) == 3 and seq[1].mnemonic == "bgt" and seq[0].mnemonic == "cmp" and seq[0].operands[0].reg == reg
+                    and seq[0].operands[1].type == ARM_OP_IMM and seq[0].address == ins.address - 12):
+                count = seq[0].operands[1].imm + 1
         if creg != reg or not count or count < 2:
             bounded = False
             # le cmp qui borne la table est parfois loin devant : la table s'arrete au premier mot qui n'est pas un "b"
