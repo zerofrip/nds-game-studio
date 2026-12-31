@@ -611,7 +611,7 @@ static void load_twl(void) {
 static void twl_settings(void) {
     enum { HEADER = 0x02FFE000, SETTINGS = 0x02000400, HARDWARE = 0x02FFFD68 };
     static const u8 countries[6] = {1, 49, 110, 65, 160, 136}; /* Japan, USA, United Kingdom, Australia, China, Korea */
-    const u8 *user = DS(0x027FFC80u);
+    const u8 *user = DS(nds_sys(0x027FFC80u));
     u8 *set = DS(SETTINGS), *hard = DS(HARDWARE);
     u32 mask = *(u32 *)DS(HEADER + 0x1B0), region = 0;
     while (region < 5 && !(mask >> region & 1)) region++;
@@ -636,7 +636,7 @@ static void load_arm9(void) {
     nds_rom_read(h, 0, 0x170);
     u32 off = *(u32 *)(h + 0x20), ram = *(u32 *)(h + 0x28), size = *(u32 *)(h + 0x2C);
     nds_rom_read(DS(ram), off, size);
-    nds_copy(DS(0x027FFE00u), h, 0x170); /* en-tete de carte, lu par le SDK pour la FAT */
+    nds_copy(DS(nds_sys(0x027FFE00u)), h, 0x170); /* en-tete de carte, lu par le SDK pour la FAT */
     u32 *info = (u32 *)DS(ram + nds_build_info_offset);
     if (info[5]) {
         blz_uncompress(info[5]);
@@ -727,7 +727,7 @@ void nds_start(void) {
     nds_code_map_init();
     load_arm9();
     extern const u32 nds_soft_reset;
-    if (nds_soft_reset) REG32(0x027FFC20u) = os_restart_param(); /* read by OS_GetResetParameter; io_init copies the page for TwlSDK */
+    if (nds_soft_reset) REG32(nds_sys(0x027FFC20u)) = os_restart_param(); /* read by OS_GetResetParameter; io_init copies the page for TwlSDK */
     arm7_init();
     io_init();
     if (nds_twl_info_offset) twl_settings();

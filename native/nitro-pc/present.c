@@ -152,15 +152,15 @@ void present_frame(void) {
         u32 for_game = nds_mods_input_taken ? 0 : keys_now; /* un mod qui prend les touches les garde */
         if (for_game & (1 << 10)) xy &= ~(1u << 10);
         if (for_game & (1 << 11)) xy &= ~(1u << 11);
-        REG16(0x027FFFA8u) = (u16)xy;
+        REG16(nds_sys(0x027FFFA8u)) = (u16)xy;
         /* dernier releve du stylet pour le SDK : x 12 bits, y 12 bits, touche */
-        REG16(0x027FFFAAu) = (u16)((touch_x & 0xFFF) | ((touch_y & 0xF) << 12));
+        REG16(nds_sys(0x027FFFAAu)) = (u16)((touch_x & 0xFFF) | ((touch_y & 0xF) << 12));
         /* nds_tp_validity : stylet leve = echantillon invalide en x et y (bits 9-10 = 3), comme l'ARM7 ; des jeux
          * (Advance Wars: Days of Ruin, Pokemon Diamant) ne lisent que la validite pour savoir si le stylet est pose */
         extern const u32 nds_tp_validity;
-        REG16(0x027FFFACu) = (u16)(((touch_y >> 4) & 0xFF) | (touch_down ? 0x100 : (nds_tp_validity ? 0x600 : 0)));
+        REG16(nds_sys(0x027FFFACu)) = (u16)(((touch_y >> 4) & 0xFF) | (touch_down ? 0x100 : (nds_tp_validity ? 0x600 : 0)));
         extern const u32 nds_twl_shared; /* TwlSDK : meme zone a 0x02FFF000 (io_init) */
-        if (nds_twl_shared) nds_copy(DS(0x02FFFFA8u), DS(0x027FFFA8u), 6);
+        if (nds_twl_shared && !nds_twl_info_offset) nds_copy(DS(0x02FFFFA8u), DS(0x027FFFA8u), 6);
     }
     static int trace_on = -1;
     if (trace_on < 0) trace_on = nds_arg("--trace", 0);

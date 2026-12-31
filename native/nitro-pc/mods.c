@@ -535,7 +535,7 @@ static void load_manifest_list(const char *path) {
 
 void nds_mods_load(void) {
     if (nds_arg("--no-mods", 0)) return;
-    nds_copy(game_code, DS(0x027FFE0Cu), 4); /* en-tete de la carte, copie au chargement de la rom */
+    nds_copy(game_code, DS(nds_sys(0x027FFE0Cu)), 4); /* en-tete de la carte, copie au chargement de la rom */
     api.language = present_language();
     const char *list;
     if (nds_arg("--plugins", &list) && list) {

@@ -3,7 +3,7 @@
  * So everything the SDK builds on top (data sharing, Download Play, the game's own protocol) is the game's own code.
  *
  * The library sends the address of a command (u16 number, then the arguments); the answers and the indications go back
- * one at a time through its callback buffer, which it frees by clearing bit 0 of 0x027FFF96. The library reads the status
+ * one at a time through its callback buffer, which it frees by clearing bit 0 of 0x027FFF96 (TwlSDK: 0x02FFFF96). The library reads the status
  * block in place (state, sizes, connected children: offsets below).
  *
  * Below it: the local wireless goes over the network in the format of melonDS's LAN games (lan.c), and the access point
@@ -16,7 +16,7 @@
 #include "lan.h"
 #include "os.h"
 
-extern const u32 nds_wm_pxi, nds_wfc_profile;
+extern const u32 nds_wm_pxi, nds_wfc_profile, nds_twl_shared;
 void io_fifo_push(u32 word);
 
 /* wfc.c: the virtual access point */
@@ -67,9 +67,10 @@ static u32 st, work, reply_buf; /* work: the ARM7's work area in the game's buff
 #define BSSID (st + 0x18A)
 #define ENABLED S16(0x1F4)
 #define ALLOWED S16(0x1F6)
-#define REPLY_BUSY REG16(0x027FFF96u)
-#define SHARED_MAC 0x027FFCF4u
-#define SHARED_CHANNELS 0x027FFCFAu
+#define SYS(a) (nds_twl_shared ? (a) + 0x00800000u : (a)) /* TwlSDK games read the system area at 0x02FFF000 */
+#define REPLY_BUSY REG16(SYS(0x027FFF96u))
+#define SHARED_MAC SYS(0x027FFCF4u)
+#define SHARED_CHANNELS SYS(0x027FFCFAu)
 
 #define CB_SIZE 0x100
 #define CBS 64

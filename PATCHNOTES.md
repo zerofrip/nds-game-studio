@@ -505,6 +505,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   (`--wlan-join <address>` in `args_IPKE.txt`) or hosts one (`--wlan-host`); a Colosseum battle works both ways on a New 3DS
   (`native/WIFI.md`). The game keeps its own wireless library now, and the runtime answers it as the DS's second processor does
   (`nds_wm_pxi`); the Nintendo Wi-Fi Connection goes the same way. Other games are unchanged.
+- DSi mode (Pokemon Black, Black 2): the runtime no longer writes into the game's memory. It kept the DS's system area
+  (the keys and the stylus, the frame counter) at 0x027FF000 as in DS mode; with the DSi's 16 MB that address is in the
+  game's heap, so four words of it changed at every image. Pokemon Black stopped for good at the start of the first
+  battle, its sound commands overwritten, and a gym was drawn with holes and stretched triangles. In DSi mode that area is
+  at 0x02FFF000 only (`nds_sys`, `nitro.h`). DS mode builds are not changed.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

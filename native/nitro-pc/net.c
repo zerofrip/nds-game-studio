@@ -272,7 +272,7 @@ static void menu_shortcut(void) {
     }
     if (!active || !nds_open_screen) return;
     u32 keys = present_keys();
-    u32 xy = REG16(0x027FFFA8u);
+    u32 xy = REG16(nds_sys(0x027FFFA8u));
     int down = (keys & 4) && !(xy & (1u << 10));
     const char *at;
     if (nds_arg("--net-menu", &at) && at) {

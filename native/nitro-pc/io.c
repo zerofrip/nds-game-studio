@@ -201,8 +201,8 @@ void io_poll(void) {
          * fige, une boucle "autant de pas que d'images passees" tourne 2^32 fois */
         extern const u32 nds_vblank_count;
         if (nds_vblank_count) {
-            REG32(0x027FFC3Cu)++;
-            if (nds_twl_shared) REG32(0x02FFFC3Cu) = REG32(0x027FFC3Cu);
+            REG32(nds_sys(0x027FFC3Cu))++;
+            if (nds_twl_shared && !nds_twl_info_offset) REG32(0x02FFFC3Cu) = REG32(0x027FFC3Cu);
         }
         if (stat & 8) io_raise(1);
         arm7_tick();
@@ -614,17 +614,17 @@ void io_init(void) {
     os_time_hires();
     nds_in_veh = nds_has_c ? 0 : 1;
     REG32(IO + 0x184) = 0x101;
-    REG32(0x027FFF8Cu) = 0xFFFFFFFFu; /* tous les modules ARM7 sont prets */
+    REG32(nds_sys(0x027FFF8Cu)) = 0xFFFFFFFFu; /* tous les modules ARM7 sont prets */
     /* identifiant de carte attendu : sinon le SDK croit la carte retiree */
-    REG32(0x027FFC00u) = 0x00000FC2u;
-    REG32(0x027FF800u) = 0x00000FC2u;
-    REG32(0x027FFC3Cu) = 0x00000FC2u;
+    REG32(nds_sys(0x027FFC00u)) = 0x00000FC2u;
+    REG32(nds_sys(0x027FF800u)) = 0x00000FC2u;
+    REG32(nds_sys(0x027FFC3Cu)) = 0x00000FC2u;
     /* --ds-lang n : langue de la console (0 japonais, 1 anglais, 2 francais, 3 allemand, 4 italien, 5 espagnol), lue par
      * OS_GetLanguage dans les reglages de l'utilisateur (0x027FFC80 + 0x64). Sans l'option, la memoire reste telle quelle. */
     const char *lang;
-    if (nds_arg("--ds-lang", &lang) && lang && *lang >= '0' && *lang <= '5') REG8(0x027FFCE4u) = (u8)((REG8(0x027FFCE4u) & ~7) | (*lang - '0'));
+    if (nds_arg("--ds-lang", &lang) && lang && *lang >= '0' && *lang <= '5') REG8(nds_sys(0x027FFCE4u)) = (u8)((REG8(nds_sys(0x027FFCE4u)) & ~7) | (*lang - '0'));
     /* TwlSDK (patches.json, values : nds_twl_shared) : le jeu lit la zone systeme a 0x02FFF000, miroir de 0x027FF000 sur
      * la console ; la memoire d'ici n'a pas de miroir, la page est recopiee (puis tactile et XY a chaque image, present.c) */
     extern const u32 nds_twl_shared;
-    if (nds_twl_shared) nds_copy(DS(0x02FFF000u), DS(0x027FF000u), 0x1000);
+    if (nds_twl_shared && !nds_twl_info_offset) nds_copy(DS(0x02FFF000u), DS(0x027FF000u), 0x1000);
 }

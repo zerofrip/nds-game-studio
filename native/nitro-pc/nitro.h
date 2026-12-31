@@ -48,6 +48,10 @@ u32 nds_host2ds(const volatile void *p); /* verifie que p est dans la fenetre */
 
 /* registres et memoire DS a une adresse DS fixe */
 #define REG32(a) (*(volatile u32 *)DS(a))
+/* The system area the DS shares with its ARM7 (a: its DS address, 0x027FF000 and up). In DSi mode it is at 0x02FFF000 only:
+ * with 16 MB of main memory, 0x027FF000 is in the middle of the game's heap and must not be written. */
+extern const u32 nds_twl_info_offset; /* not 0: a DSi mode build */
+static inline u32 nds_sys(u32 a) { return nds_twl_info_offset ? a + 0x00800000u : a; }
 #define REG16(a) (*(volatile u16 *)DS(a))
 #define REG8(a) (*(volatile u8 *)DS(a))
 #define IO 0x04000000u

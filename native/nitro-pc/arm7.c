@@ -177,7 +177,7 @@ static void nvram_init(void) {
     if (nds_twl_info_offset) nvram[0x1FE] = 0x20;
     for (int k = 0; k < 2; k++) {
         u8 *u = nvram + 0x3FE00 + 0x100 * k;
-        nds_copy(u, DS(0x027FFC80u), 0x70);
+        nds_copy(u, DS(nds_sys(0x027FFC80u)), 0x70);
         u[0x70] = (u8)k; /* compteur des deux copies */
         u16 crc = crc16(u, 0x70, 0xFFFF);
         u[0x72] = (u8)crc; u[0x73] = (u8)(crc >> 8);
