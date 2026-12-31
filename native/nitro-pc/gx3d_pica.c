@@ -105,7 +105,7 @@ static void tex_forget(void) {
 void pica_tex_flush(void) { tex_dirty = 1; }
 
 /* nds_tex_partial: one decoded texture is no longer used; its GPU copy is deleted at the next pica_begin. A deleted
- * slot keeps a marker so that the slots probed after it stay reachable. */
+ * slot keeps a marker so that the slots probed after it stay reachable; a new texture may take it. */
 static const unsigned int *tex_drops[256];
 static int tex_ndrops;
 void pica_tex_drop(const unsigned int *src) {
@@ -116,11 +116,14 @@ void pica_tex_drop(const unsigned int *src) {
 /* the GPU copy of a decoded texture: tiled 8x8 (Morton order inside a tile), bytes A, B, G, R; row t of the DS texture is v = t/h */
 static C3D_Tex *tex_get(const unsigned int *src, int w, int h) {
     u32 at = ((u32)(uintptr_t)src >> 4) * 2654435761u >> 22 & (TEXC - 1);
+    TexSlot *gone = 0; /* the first deleted slot on the way */
     for (int probe = 0; probe < TEXC; probe++, at = (at + 1) & (TEXC - 1)) {
         TexSlot *e = &texc[at];
         if (e->src == src && e->w == w && e->h == h) return &e->tex;
-        if (e->src) continue;
-        if (texc_full || probe >= TEXC / 2 || !C3D_TexInit(&e->tex, (u16)w, (u16)h, GPU_RGBA8)) {
+        if (e->src == TEXC_GONE && !gone) gone = e;
+        if (e->src && !(gone && probe == TEXC - 1)) continue;
+        if (gone) e = gone;
+        if (texc_full || (!gone && probe >= TEXC / 2) || !C3D_TexInit(&e->tex, (u16)w, (u16)h, GPU_RGBA8)) {
             texc_full = 1; /* the linear heap or the table is full: the next frame starts again from an empty cache */
             tex_dirty = 1;
             return 0;
@@ -220,6 +223,9 @@ void pica_begin(const PicaFrame *f) {
             if (texc[at].src == tex_drops[d]) {
                 C3D_TexDelete(&texc[at].tex);
                 texc[at].src = TEXC_GONE;
+                /* nothing is probed after a deleted slot that an empty one follows: it is empty too */
+                if (!texc[(at + 1) & (TEXC - 1)].src)
+                    for (; texc[at].src == TEXC_GONE; at = (at - 1) & (TEXC - 1)) texc[at].src = 0;
                 break;
             }
     }

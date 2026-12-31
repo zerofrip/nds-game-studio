@@ -510,6 +510,11 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   game's heap, so four words of it changed at every image. Pokemon Black stopped for good at the start of the first
   battle, its sound commands overwritten, and a gym was drawn with holes and stretched triangles. In DSi mode that area is
   at 0x02FFF000 only (`nds_sys`, `nitro.h`). DS mode builds are not changed.
+- Pokemon Black 2 and HeartGold, 3DS: the water, a bridge or the stairs of the field no longer turn into plain coloured
+  shapes for one image every few seconds. The table of the GPU's textures never used the place of a deleted texture
+  again; the field changes a few textures all the time (`nds_tex_partial`), so the table filled up (29 textures in use, 959
+  deleted) and the image where that happened was drawn without the missing textures. Counted on a New 3DS with Black 2, two
+  similar sessions with a battle: 15 times before, none now.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
