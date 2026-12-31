@@ -10,6 +10,7 @@ open networks), so this also works for games without a DSi mode.
 |---|---|---|
 | WM (local wireless) | parent/child, data sharing, MP | `net.c`: WM_* replaced, the data go over TCP between two runtimes (`--net-port`, `--net-join`) |
 | WM infrastructure (DCF) | scan for an access point, associate, send and receive data frames | `wfc.c`: one virtual access point; the game's frames go to a small NAT in the runtime |
+| NWM (DSi mode) | the same, through the DSi's wireless library | `wfc.c`, `wfc_nwm_*`: the same access point and NAT (`DSI.md`) |
 | WCM, SOC / CPS, SSL | association (WEP), DHCP, TCP/IP, DNS, SSL: all game code | unchanged: the game's own stack runs over the virtual access point |
 | DWC (Nintendo Wi-Fi Connection) | login (HTTPS to nas), matchmaking (GameSpy), GTS | unchanged game code; the servers are chosen by a variable (below) |
 
@@ -43,7 +44,8 @@ The servers are not built in: arguments in `args_<code>.txt` (one per line), so 
   (not longer than `<from>`). Applied when the wireless starts and at each name lookup, so overlays loaded later are
   covered.
 
-Wiimmfi (owner's choice, values of 2026-12-30), in `args_IREO.txt` (Black 2) and `args_IPKE.txt` (HeartGold), the same values:
+Wiimmfi (owner's choice, values of 2026-12-30), in `args_IREO.txt` (Black 2), `args_IPKE.txt` (HeartGold) and
+`args_IRBO.txt` (Black), the same values:
 
 ```
 --wfc-dns

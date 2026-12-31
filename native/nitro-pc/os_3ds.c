@@ -192,6 +192,8 @@ void *os_mem_alloc(void *want, u32 size) {
         return want; /* src stays allocated for good: it backs the mirror */
     }
     void *p = memalign(0x1000, pages);
+    static int told; /* once: a stack is tried at 512 addresses (core.c) */
+    if (!p && !told++) nds_log("nds2cia: heap full, %u KB asked, %u KB used", (u32)(pages >> 10), (u32)mallinfo().uordblks >> 10);
     if (p) memset(p, 0, pages);
     return p;
 }

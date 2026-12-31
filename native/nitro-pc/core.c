@@ -603,6 +603,34 @@ static void load_twl(void) {
     nds_log("DSi mode: module %x, %u KB", ram, size >> 10);
 }
 
+/* What the DSi's system leaves in the shared memory for a game, after io_init has filled that page: the system settings
+ * (a pointer at 0x02FFFDFC), the hardware information (0x02FFFD68) and a copy of SCFG_EXT (0x02FFFDF0). The wireless is on,
+ * the EULA agreed to and the parental controls off; the owner and the language are those of the DS settings
+ * (0x027FFC80), the region is the first one of the ROM's header. Without them a game in DSi mode says that the wireless
+ * communications are turned off. */
+static void twl_settings(void) {
+    enum { HEADER = 0x02FFE000, SETTINGS = 0x02000400, HARDWARE = 0x02FFFD68 };
+    static const u8 countries[6] = {1, 49, 110, 65, 160, 136}; /* Japan, USA, United Kingdom, Australia, China, Korea */
+    const u8 *user = DS(0x027FFC80u);
+    u8 *set = DS(SETTINGS), *hard = DS(HARDWARE);
+    u32 mask = *(u32 *)DS(HEADER + 0x1B0), region = 0;
+    while (region < 5 && !(mask >> region & 1)) region++;
+    nds_zero(set, 0x200);
+    *(u32 *)set = 0x0100000Fu;            /* set up, language chosen, wireless on; bits 24-31: the EULA */
+    set[5] = countries[region];
+    set[6] = user[0x64] & 7;              /* language */
+    set[0x10] = *DS(HEADER + 0x20E);      /* the EULA version agreed to: the one the game asks for */
+    set[0x44] = user[2] & 15;             /* colour */
+    set[0x46] = user[3]; set[0x47] = user[4]; /* birthday */
+    nds_copy(set + 0x48, user + 6, 20);   /* nickname */
+    nds_copy(set + 0x5E, user + 0x1C, 52); /* comment */
+    nds_zero(hard, 0x18);
+    *(u32 *)hard = region ? 0x3E : 1;     /* languages: English to Spanish, or Japanese */
+    hard[8] = (u8)region;
+    REG32(0x02FFFDF0u) = REG32(0x04004008u);
+    REG32(0x02FFFDFCu) = SETTINGS;
+}
+
 static void load_arm9(void) {
     u8 h[0x170];
     nds_rom_read(h, 0, 0x170);
@@ -677,6 +705,14 @@ void nds_start(void) {
     if (!nds_mem) nds_fatal("fenetre de memoire DS impossible a reserver");
 #endif
     reserve(0x01FF0000u, 0x10000);   /* ITCM (0x01FF8000), reservation alignee sur 64 Ko */
+#ifdef __3DS__
+    /* DSi mode: only what a DSi game's memory map has (16 MB of main RAM, the shared WRAM, the DSi's WRAM B and C as its
+     * header places them, the ARM7's WRAM). The rest up to 0x04000000 is 14 MB of a heap that ran out online */
+    if (nds_twl_info_offset) {
+        reserve(0x02000000u, 0x01010000u);
+        reserve(0x03700000u, 0x00120000u);
+    } else
+#endif
     reserve(0x02000000u, 0x02000000u); /* RAM principale, miroirs, WRAM partagee et ARM7 */
     reserve(0x04000000u, 0x00200000u); /* registres */
     reserve(0x05000000u, 0x00001000u); /* palettes */
@@ -694,6 +730,7 @@ void nds_start(void) {
     if (nds_soft_reset) REG32(0x027FFC20u) = os_restart_param(); /* read by OS_GetResetParameter; io_init copies the page for TwlSDK */
     arm7_init();
     io_init();
+    if (nds_twl_info_offset) twl_settings();
     present_init();
     nds_mods_load(); /* apres present_init : langue et messages vers le launcher */
     {

@@ -1,5 +1,6 @@
 /* Nintendo Wi-Fi Connection (infrastructure mode) for the games whose WM functions are named wfc_wm_* in
- * patches.json (Pokemon Black 2), or wcm_* (Pokemon HeartGold, whose local wireless shares them: end of the file).
+ * patches.json (Pokemon Black 2), or wcm_* (Pokemon HeartGold, whose local wireless shares them: end of the file). In
+ * DSi mode the same games drive the DSi's own wireless (NWM) instead: wfc_nwm_*, over the same access point.
  *
  * The game's own WCM, IP stack (CPS), SSL and DWC run unchanged; this file plays the part of the wireless hardware.
  * A scan finds one virtual access point (an open network that answers to the SSID the game looks for); after the
@@ -195,16 +196,19 @@ static const char *name_for_ip(u32 ip) {
 }
 
 /* ------------------------------------------------------------------ callbacks to the game: later, from the interrupt, as on the console */
-typedef struct { u32 cb, due; u16 d[0x40]; } Post; /* due: first image it may be delivered at */
+#define POST_BYTES 0x80
+#define POST_MAX 0xD0 /* the DSi's scan event */
+typedef struct { u32 cb, due, size; u16 d[POST_MAX / 2]; } Post; /* due: first image it may be delivered at */
 static Post posts[CB_QUEUE];
 static u32 post_r, post_w;
 
 static u16 *post(u32 cb, u16 api) {
-    static u16 discard[0x40];
+    static u16 discard[POST_MAX / 2];
     if (!cb || post_w - post_r >= CB_QUEUE) return discard;
     Post *p = &posts[post_w++ % CB_QUEUE];
     p->cb = cb;
     p->due = nds_frame;
+    p->size = POST_BYTES;
     nds_zero(p->d, sizeof p->d);
     p->d[0] = api;
     p->d[1] = E_SUCCESS;
@@ -218,7 +222,7 @@ static void delay_last(u32 images) { posts[(post_w - 1) % CB_QUEUE].due = nds_fr
 
 static void call_game(u32 cb, const u16 *src, u32 size) {
     /* the game reads the message at a DS address: it goes through the stack, which is in the DS memory */
-    u16 data[0x40] __attribute__((aligned(4)));
+    u16 data[POST_MAX / 2] __attribute__((aligned(4)));
     nds_copy(data, src, size);
     ((Fn)nds_call_target(cb))(HOST2DS(data), 0, 0, 0);
 }
@@ -721,12 +725,28 @@ static void nat_in(const u8 *b, u32 len) {
 
 
 
+/* a received frame for the DSi's wireless (wfc_nwm_*): an 802.3 header (the two addresses, the length), then the body */
+static u32 nwm_cb, nwm_buf, nwm_size; /* the game's receive buffer and its callback, 0 in DS mode */
+enum { NWM_RECV_IND = 11, NWM_SET_RECEIVING_BUF = 10 };
+static void nwm_deliver(const Frame *f) {
+    if (14 + f->len > nwm_size) return;
+    u8 *r = DS(nwm_buf);
+    nds_copy(r, ds_mac, 6);
+    nds_copy(r + 6, ap_mac, 6);
+    put16(r + 12, f->len);
+    nds_copy(r + 14, f->body, f->len);
+    u16 d[8] __attribute__((aligned(4))) = {NWM_SET_RECEIVING_BUF, NWM_RECV_IND, 0, 0x30}; /* port 0 (IPv4 and ARP), signal strength */
+    *(u32 *)(d + 4) = 14 + f->len;
+    *(u32 *)(d + 6) = nwm_buf;
+    call_game(nwm_cb, d, sizeof d);
+}
+
 /* ------------------------------------------------------------------ interrupt: callbacks, then frames */
 void wfc_irq(void) {
     if (!active) return;
     static u32 polled = 0xFFFFFFFFu;
     if (connected && polled != nds_frame) { polled = nds_frame; tcp_poll(); dns_poll(); udp_poll(); }
-    if (post_r == post_w && (rx_r == rx_w || !dcf_cb)) return;
+    if (post_r == post_w && (rx_r == rx_w || !(dcf_cb || nwm_cb))) return;
     /* the game's callbacks run on the interrupt's own stack, as the interrupt handler (io.c): the interrupted
      * function may be using the stack below nds_sp */
     u32 saved_sp = nds_sp, saved_lr = nds_lr;
@@ -735,8 +755,9 @@ void wfc_irq(void) {
     while (post_r != end && (s32)(nds_frame - posts[post_r % CB_QUEUE].due) >= 0) {
         Post *p = &posts[post_r % CB_QUEUE];
         post_r++;
-        call_game(p->cb, p->d, sizeof p->d);
+        call_game(p->cb, p->d, p->size);
     }
+    for (int k = 0; k < 4 && rx_r != rx_w && nwm_cb && nwm_buf; k++) nwm_deliver(&rx[rx_r++ % RX_FRAMES]);
     for (int k = 0; k < 4 && rx_r != rx_w && dcf_cb && dcf_buf; k++) {
         Frame *f = &rx[rx_r % RX_FRAMES];
         rx_r++;
@@ -805,6 +826,26 @@ u32 wfc_wm_reset(u32 cb) {
     return E_OPERATING;
 }
 
+/* the access point as a scan result (the same layout for WM and NWM but the length's unit: *(u16 *)b, left to the caller) */
+static void bss_fill(u8 *b, const u8 *bssid, const u8 *ssid, u32 ssid_len, u32 channel) {
+    nds_zero(b, BSS_BYTES);
+    *(u16 *)(b + 2) = 0x30;
+    int any = 1;
+    for (int i = 0; i < 6; i++) if (bssid[i] != 0xFF) any = 0;
+    nds_copy(b + 4, any ? ap_mac : bssid, 6);
+    static const char own_ssid[] = "NDS-WFC";
+    if (ssid_len > 32) ssid_len = 32;
+    if (ssid_len) nds_copy(b + 0xC, ssid, ssid_len);
+    else nds_copy(b + 0xC, own_ssid, ssid_len = sizeof own_ssid - 1);
+    *(u16 *)(b + 0xA) = (u16)ssid_len;
+    *(u16 *)(b + 0x2C) = 0x0001;              /* capability: access point, no privacy */
+    *(u16 *)(b + 0x2E) = 0x0003;              /* rates: basic 1 and 2 Mbit/s */
+    *(u16 *)(b + 0x30) = 0x0003;
+    *(u16 *)(b + 0x32) = 100;                 /* beacon period */
+    *(u16 *)(b + 0x34) = 1;                   /* DTIM period */
+    *(u16 *)(b + 0x36) = (u16)channel;
+}
+
 /* one access point, on the channel scanned (the first of the list), answering to the SSID (and BSSID) the game asks for */
 u32 wfc_wm_start_scan_ex(u32 cb, u32 param) {
     static u32 scans;
@@ -826,23 +867,8 @@ u32 wfc_wm_start_scan_ex(u32 cb, u32 param) {
         return E_OPERATING;
     }
     u8 *b = DS(buf);
-    nds_zero(b, BSS_BYTES);
+    bss_fill(b, p + 0xA, p + 0x14, ssid_len, channel);
     *(u16 *)b = BSS_BYTES / 2;
-    *(u16 *)(b + 2) = 0x30;
-    int any = 1;
-    for (int i = 0; i < 6; i++) if (p[0xA + i] != 0xFF) any = 0;
-    nds_copy(b + 4, any ? ap_mac : p + 0xA, 6);
-    static const char own_ssid[] = "NDS-WFC";
-    if (ssid_len > 32) ssid_len = 32;
-    if (ssid_len) nds_copy(b + 0xC, p + 0x14, ssid_len);
-    else nds_copy(b + 0xC, own_ssid, ssid_len = sizeof own_ssid - 1);
-    *(u16 *)(b + 0xA) = (u16)ssid_len;
-    *(u16 *)(b + 0x2C) = 0x0001;              /* capability: access point, no privacy */
-    *(u16 *)(b + 0x2E) = 0x0003;              /* rates: basic 1 and 2 Mbit/s */
-    *(u16 *)(b + 0x30) = 0x0003;
-    *(u16 *)(b + 0x32) = 100;                 /* beacon period */
-    *(u16 *)(b + 0x34) = 1;                   /* DTIM period */
-    *(u16 *)(b + 0x36) = (u16)channel;
     d[4] = SC_PARENT_FOUND;
     d[7] = 1;
     *(u32 *)((u8 *)d + 0x10) = buf;
@@ -940,6 +966,115 @@ u32 wfc_wm_set_mp_data(void) { return local_call("set_mp_data"); }
 u32 wfc_wm_end_mp(void) { return local_call("end_mp"); }
 u32 wfc_wm_set_game_info(void) { return local_call("set_game_info"); }
 u32 wfc_wm_measure_channel(void) { return local_call("measure_channel"); }
+
+/* ------------------------------------------------------------------ the DSi's wireless (TwlSDK's NWM), in DSi mode
+ * The game's WCM takes NWM instead of WM when it runs in DSi mode. Its commands go to the ARM7 and end with an event that
+ * the command's callback gets: u16 command, u16 result, then the command's own fields. A command that does not fit the
+ * state is refused, as by the library. The connection the game asks for is open or not: the access point takes any key. */
+enum { NW_NONE = 0, NW_INITIALIZED, NW_LOADED, NW_DISCONNECTED, NW_CONNECTED };
+enum { NWM_LOAD = 3, NWM_UNLOAD = 4, NWM_OPEN = 5, NWM_CLOSE = 6, NWM_SCAN = 7, NWM_CONNECT = 8, NWM_DISCONNECT = 9,
+       NWM_SEND_FRAME = 11, NWM_UNSET_RECEIVING_BUF = 12, NWM_SET_WEPKEY = 13, NWM_SET_PS_MODE = 14, NWM_SET_WPA_PSK = 18 };
+enum { NWM_E_ILLEGAL = 3, NWM_E_PARAM = 5 };
+static u32 nwm_state;
+
+static u32 nwm_command(const char *what, u32 cb, u16 api, u32 from, u32 to) {
+    if (logging && api != NWM_SEND_FRAME) nds_log("wfc: nwm %s(%x) state %u image %u", what, cb, nwm_state, nds_frame);
+    if (nwm_state != from) return NWM_E_ILLEGAL;
+    nwm_state = to;
+    post(cb, api);
+    return E_OPERATING;
+}
+static void nwm_leave(void) { nat_reset(); connected = 0; nwm_cb = nwm_buf = 0; }
+
+u32 wfc_nwm_init(u32 buf, u32 size, u32 dma) {
+    if (nwm_state != NW_NONE) return NWM_E_ILLEGAL;
+    if (!buf || (buf & 31)) return NWM_E_PARAM;
+    wfc_wm_init(0, dma); /* the arguments, the game's texts, the MAC address; no WM status block */
+    nwm_state = NW_INITIALIZED;
+    return E_SUCCESS;
+}
+u32 wfc_nwm_end(void) {
+    if (nwm_state != NW_INITIALIZED) return NWM_E_ILLEGAL;
+    nwm_state = NW_NONE;
+    return E_SUCCESS;
+}
+u32 wfc_nwm_state(void) { return nwm_state; }
+u32 wfc_nwm_allowed_channel(void) { return 0x3FFE; } /* channels 1 to 13 (channel n at bit n) */
+u32 wfc_nwm_scan_period(u32 type) { return type == 1 ? 30 : 105; } /* milliseconds */
+u32 wfc_nwm_load(u32 cb) { return nwm_command("load", cb, NWM_LOAD, NW_INITIALIZED, NW_LOADED); }
+u32 wfc_nwm_unload(u32 cb) { return nwm_command("unload", cb, NWM_UNLOAD, NW_LOADED, NW_INITIALIZED); }
+u32 wfc_nwm_open(u32 cb) { return nwm_command("open", cb, NWM_OPEN, NW_LOADED, NW_DISCONNECTED); }
+u32 wfc_nwm_close(u32 cb) { return nwm_command("close", cb, NWM_CLOSE, NW_DISCONNECTED, NW_LOADED); }
+u32 wfc_nwm_set_wep_key(u32 cb) { return nwm_command("set_wep_key", cb, NWM_SET_WEPKEY, NW_DISCONNECTED, NW_DISCONNECTED); }
+u32 wfc_nwm_set_wpa_psk(u32 cb) { return nwm_command("set_wpa_psk", cb, NWM_SET_WPA_PSK, NW_DISCONNECTED, NW_DISCONNECTED); }
+u32 wfc_nwm_set_power_save(u32 cb) {
+    return nwm_command("set_power_save", cb, NWM_SET_PS_MODE, nwm_state == NW_CONNECTED ? NW_CONNECTED : NW_DISCONNECTED, nwm_state);
+}
+
+u32 wfc_nwm_scan(u32 cb, u32 param) {
+    static u32 scans;
+    if (nwm_state != NW_DISCONNECTED) return NWM_E_ILLEGAL;
+    if (!param) return NWM_E_PARAM;
+    const u8 *p = DS(param); /* buffer, its size, channels, time, kind, BSSID, SSID length, SSID, length to compare */
+    u32 buf = *(const u32 *)p, size = *(const u16 *)(p + 4), channels = *(const u16 *)(p + 6), ssid_len = *(const u16 *)(p + 0x12);
+    if (!buf || ssid_len > 32) return NWM_E_PARAM;
+    if (logging && !(scans++ % 60)) nds_log("wfc: nwm scan(%x) channels %x, ssid length %u, image %u", cb, channels, ssid_len, nds_frame);
+    u32 queued = post_w;
+    u16 *d = post(cb, NWM_SCAN);
+    if (post_w != queued) { delay_last(SCAN_IMAGES); posts[queued % CB_QUEUE].size = POST_MAX; }
+    *(u32 *)(d + 2) = channels;
+    u32 channel = 1; /* channel n at bit n - 1 */
+    while (channel < 16 && !(channels & (1u << (channel - 1)))) channel++;
+    if (channel > 14 || size < BSS_BYTES) return E_OPERATING; /* nothing found */
+    u8 *b = DS(buf);
+    bss_fill(b, p + 0xC, p + 0x14, ssid_len, channel);
+    *(u16 *)b = BSS_BYTES;
+    d[5] = 1;
+    *(u32 *)(d + 6) = BSS_BYTES;
+    *(u32 *)(d + 8) = buf;
+    d[0x90 / 2] = 3; /* link level */
+    return E_OPERATING;
+}
+
+u32 wfc_nwm_connect(u32 cb, u32 type, u32 bss) {
+    if (logging) nds_log("wfc: nwm connect(%x) type %u image %u", cb, type, nds_frame);
+    if (nwm_state != NW_DISCONNECTED) return NWM_E_ILLEGAL;
+    if (!bss || !*(const u16 *)DS(bss + 0xA)) return NWM_E_PARAM;
+    u16 *d = post(cb, NWM_CONNECT);
+    d[2] = *(const u16 *)DS(bss + 0x36);   /* channel */
+    nds_copy((u8 *)d + 6, DS(bss + 4), 6);
+    d[6] = 0x30;                           /* signal strength */
+    d[7] = 1;                              /* association ID */
+    connected = 1;
+    nwm_state = NW_CONNECTED;
+    if (logging) nds_log("wfc: associated");
+    return E_OPERATING;
+}
+u32 wfc_nwm_disconnect(u32 cb) {
+    if (nwm_state == NW_CONNECTED) nwm_leave();
+    return nwm_command("disconnect", cb, NWM_DISCONNECT, NW_CONNECTED, NW_DISCONNECTED);
+}
+
+/* the frame: an 802.3 header (its addresses are the library's to fill, nobody reads them here), then LLC/SNAP */
+u32 wfc_nwm_send_frame(u32 cb, u32 dst, u32 frame, u32 size) {
+    size = (u16)size;
+    if (nwm_state != NW_CONNECTED) return NWM_E_ILLEGAL;
+    if (size > 0x5F2 || size < 14) return NWM_E_PARAM;
+    nat_in(DS(frame + 14), size - 14);
+    return nwm_command("send_frame", cb, NWM_SEND_FRAME, NW_CONNECTED, NW_CONNECTED);
+}
+u32 wfc_nwm_set_receiving_buffer(u32 cb, u32 buf, u32 size, u32 port) {
+    if (logging) nds_log("wfc: nwm receive buffer %x (%u bytes) port %u image %u", buf, size & 0xFFFF, port & 0xFFFF, nds_frame);
+    if (nwm_state != NW_DISCONNECTED && nwm_state != NW_CONNECTED) return NWM_E_ILLEGAL;
+    if (!buf) return NWM_E_PARAM;
+    if (!(u16)port) { nwm_cb = cb; nwm_buf = buf; nwm_size = (u16)size; } /* port 0: IPv4 and ARP; nothing comes for the others */
+    post(cb, NWM_SET_RECEIVING_BUF)[2] = (u16)port;
+    return E_OPERATING;
+}
+u32 wfc_nwm_unset_receiving_buffer(u32 cb, u32 port) {
+    if (!(u16)port) nwm_cb = nwm_buf = 0;
+    return nwm_command("unset_receive_buffer", cb, NWM_UNSET_RECEIVING_BUF, nwm_state == NW_CONNECTED ? NW_CONNECTED : NW_DISCONNECTED, nwm_state);
+}
 
 /* ------------------------------------------------------------------ WM functions shared with the local wireless (NitroSDK)
  * Pokemon HeartGold calls the same WM functions from its infrastructure library (WCM) and from its local wireless

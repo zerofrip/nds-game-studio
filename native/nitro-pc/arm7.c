@@ -129,7 +129,7 @@ static void card_fifo(u32 data) {
  * avant. Lecture : un firmware fabrique, ses reglages de l'utilisateur copies de la zone partagee (0x027FFC80) que le jeu
  * lit deja ; une page ecrite reste en memoire (le jeu la relit pour verifier), rien sur le disque (sauf la partie Wi-Fi
  * avec nds_wfc_profile, plus bas). */
-extern const u32 nds_nvram, nds_wfc_profile;
+extern const u32 nds_nvram, nds_wfc_profile, nds_twl_info_offset;
 static u8 *nvram;
 static u16 crc16(const u8 *p, u32 n, u32 crc) {
     for (u32 i = 0; i < n; i++) {
@@ -172,6 +172,9 @@ static void nvram_init(void) {
     nvram = os_mem_alloc(0, 0x40000);
     nds_zero(nvram, 0x40000);
     nvram[0x20] = 0xC0; nvram[0x21] = 0x7F; /* reglages de l'utilisateur a 0x7FC0 * 8 = 0x3FE00 */
+    /* DSi mode: the version from which on the NVRAM has the DSi's three connections (0x200 bytes each, below the DS's). They
+     * stay empty: the game finds them invalid and writes them back as not set up, without an error message */
+    if (nds_twl_info_offset) nvram[0x1FE] = 0x20;
     for (int k = 0; k < 2; k++) {
         u8 *u = nvram + 0x3FE00 + 0x100 * k;
         nds_copy(u, DS(0x027FFC80u), 0x70);
@@ -251,6 +254,13 @@ void arm7_fifo_send(u32 word) {
     extern const u32 nds_wvr;
     if (nds_wvr && tag == 15 && (data == 0x10000 || data == 0x20000)) {
         io_fifo_push(15u | (data << 6));
+        io_raise(1u << 18);
+        return;
+    }
+    /* DSi mode, SNDEX (volume, microphone filter, shutter sound): one command at a time in bits 16-23, answered with the
+     * command and 0 (success). Nothing to do here, but without the answer the microphone test waits for good */
+    if (nds_twl_info_offset && tag == 24) {
+        io_fifo_push(24u | (data & 0xFF0000u) << 6);
         io_raise(1u << 18);
         return;
     }

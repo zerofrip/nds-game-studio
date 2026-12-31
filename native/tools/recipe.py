@@ -154,7 +154,8 @@ class RecipeGame:
         found = rom_sha1(rom_path)
         twl = r.get("twl")  # DSi mode: the same game's ROM, decrypted by the user (native/DSI.md)
         self.twl = bool(twl) and found == twl["sha1"]
-        if found != r["sha1"] and not self.twl:
+        # "sha1_also": further dumps of the same game, checked to have its functions at the same places
+        if found != r["sha1"] and found not in r.get("sha1_also", []) and not self.twl:
             raise SystemExit("rom differente de celle prevue pour %s : %s au lieu de %s" % (self.code, found, r["sha1"]))
         self.functions = {a: (n or default_name(a), s, bool(t)) for a, s, t, n in r["functions"]}
         self.relocs = {frm: ("load", to) for frm, to in r["loads"]}

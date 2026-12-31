@@ -33,10 +33,28 @@ upscaling). Reference game: Pokemon Black 2 (IREO), a DSi-enhanced game.
   HMAC-SHA-1 digests with them. The check is not bypassed: a decrypted ROM passes it.
 - The `twl` part of a game in `patches.json` holds names and values for the DSi mode build only. Black 2 names
   CARDi_ReadRomWithCPU there, because the hash check reads its table through the card's registers.
+- `twl_settings` (`core.c`) puts what the DSi's system leaves in the shared memory: the system settings (wireless on, EULA
+  agreed to, language and owner of the DS settings), the hardware information, a copy of SCFG_EXT. Without them the
+  online menus say that the wireless is turned off (error 50699).
+- The NVRAM (`arm7.c`) has version 0x20 in DSi mode: the game then looks for the DSi's three connections beside the DS's,
+  finds them empty and writes them back as not set up.
+- The wireless: in DSi mode the game's connection library (WCM) drives the DSi's wireless library, NWM, instead of WM. Its
+  18 functions are `wfc_nwm_*` in `wfc.c`, over the same virtual access point as the DS mode (`WIFI.md`).
+- The sound extension (SNDEX, `arm7.c`): each command of the ARM9 gets an answer saying it was done; nothing is changed.
+  Without it Black's Mic Test waits for ever on a black screen.
+- On the 3DS a DSi mode build reserves only what a DSi's memory map has (16 MB of main RAM, the WRAMs) instead of the
+  whole 0x02000000-0x04000000: online, the heap ran out.
 
 ## Status
 
 - TwlSDK games run in DS mode (`nds_twl_shared`: the TwlSDK system area mirror).
 - D1, Pokemon Black 2 on a New 3DS: starts in DSi mode, passes the ROM hash check, and shows the opening and the title
-  screen in a loop for several minutes. Not checked yet in DSi mode: input, the field, the save, sound.
-- D2-D4 open: NDMA, the DSi WRAM, IE2/IF2, the ARM7's DSi services (SNDEX, camera, NWM, FATFS), the DSP.
+  screen in a loop for several minutes. Buttons, touch, the menus, the field (58 to 60 fps), saving and loading the save
+  again work; sound comes out (recorded, not compared with the DS mode by ear).
+- Pokemon Black 2 online in DSi mode, over Wiimmfi: login, gift list, a second connection after leaving, the gift, the
+  Wonder Card and the restart to the title work (New 3DS, a copy of the save).
+- Pokemon Black (IRBO) in DSi mode on a New 3DS: the opening, a new game, the first battles, the menus, saving and loading
+  again, the Mic Test screen, and the Mystery Gift over Wiimmfi to the Wonder Card and the restart (test save). The field
+  runs at 56 to 62 fps. Its sound is not checked.
+- D2-D4 open: NDMA, the DSi WRAM's bank registers, IE2/IF2, the ARM7's DSi services (camera, FATFS, the rest of SNDEX), the DSP. WPA
+  connections are accepted but nothing is encrypted: the 3DS's own Wi-Fi carries the traffic.

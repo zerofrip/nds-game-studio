@@ -493,8 +493,14 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   stacks are 128 KB instead of 1 MB and used again by later threads: online, the memory ran out.
 - Pokemon Black 2 (IREO), DSi mode (work in progress, `native/DSI.md`): a build from a ROM the user has decrypted
   translates the game's DSi module too and starts the game as on a DSi. The BIOS SHA-1 calls are added, and a `twl` part
-  in `patches.json` holds what only this build needs. On a New 3DS the opening and the title screen run; input, the
-  field and the save are not checked yet. The build from the original ROM is translated as before.
+  in `patches.json` holds what only this build needs. On a New 3DS the game plays (menus, field, touch, save), and its
+  Mystery Gift works over Wiimmfi through the DSi's own wireless library, to the Wonder Card and back to the title.
+  The build from the original ROM is translated as before.
+- Pokemon Black (IRBO), DSi mode: translated with Black 2's settings, with the battle code (overlay 95) that the recipe
+  lacked: the first battle ended the game. On a New 3DS a new game, battles, the save, the Mic Test screen and the Mystery
+  Gift over Wiimmfi work. The recipe accepts a second dump of the game (`sha1_also`). Its local wireless now goes through
+  the same names as HeartGold's, `wcm_*` (not checked between two consoles). The build from the original ROM gets the same settings,
+  and its Mystery Gift over Wiimmfi works too (New 3DS, a test save); it needs `switch_more_bounds`, as HeartGold does.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64
