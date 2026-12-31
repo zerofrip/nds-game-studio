@@ -115,6 +115,8 @@ void os_tcp_close(u32 s);
 /* UDP, without waiting (wfc.c): a socket on a port chosen by the system. Addresses are IPv4 numbers, a.b.c.d as
  * a << 24 | b << 16 | c << 8 | d. */
 u32 os_udp_open(void);
+/* The same on this port (lan.c). */
+u32 os_udp_open_port(u32 port);
 /* The IPv4 address of a host name (or of a.b.c.d), resolved now; 0 when there is none. */
 u32 os_resolve(const char *host);
 /* 1 when the datagram left (or was dropped by the network, as UDP does), 0 when the socket cannot take it now. */

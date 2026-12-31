@@ -868,6 +868,14 @@ u32 os_udp_open(void) {
     return (u32)s;
 }
 
+u32 os_udp_open_port(u32 port) {
+    u32 s = os_udp_open();
+    if (s == OS_NO_SOCKET) return s;
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((u16)port), .sin_addr.s_addr = htonl(INADDR_ANY)};
+    if (bind((int)s, (struct sockaddr *)&at, sizeof at)) { close((int)s); return OS_NO_SOCKET; }
+    return s;
+}
+
 int os_udp_send(u32 s, u32 addr, u32 port, const void *data, u32 size) {
     struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((u16)port), .sin_addr.s_addr = htonl(addr)};
     if (sendto((int)s, data, size, 0, (struct sockaddr *)&at, sizeof at) >= 0) return 1;

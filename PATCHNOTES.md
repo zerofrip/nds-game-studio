@@ -501,6 +501,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   Gift over Wiimmfi work. The recipe accepts a second dump of the game (`sha1_also`). Its local wireless now goes through
   the same names as HeartGold's, `wcm_*` (not checked between two consoles). The build from the original ROM gets the same settings,
   and its Mystery Gift over Wiimmfi works too (New 3DS, a test save); it needs `switch_more_bounds`, as HeartGold does.
+- Pokemon HeartGold (IPKE): local wireless with melonDS on the same network. The 3DS joins a melonDS LAN game
+  (`--wlan-join <address>` in `args_IPKE.txt`) or hosts one (`--wlan-host`); a Colosseum battle works both ways on a New 3DS
+  (`native/WIFI.md`). The game keeps its own wireless library now, and the runtime answers it as the DS's second processor does
+  (`nds_wm_pxi`); the Nintendo Wi-Fi Connection goes the same way. Other games are unchanged.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

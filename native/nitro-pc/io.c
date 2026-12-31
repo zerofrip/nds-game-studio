@@ -169,6 +169,8 @@ static void timers_poll(u64 now) {
     }
 }
 
+extern const u32 nds_wm_pxi;
+void wm_step(void); /* wmsp.c */
 void io_poll(void) {
     enum { PERIOD = 560190 }; /* 355 x 263 x 6 cycles : une image */
     static u64 next_vblank = PERIOD * VISIBLE / LINES;
@@ -248,6 +250,7 @@ void io_poll(void) {
     if (sub * 256 / PERIOD < 56) s |= 2;
     if (line == target) s |= 4;
     REG16(IO + 4) = (u16)s;
+    if (nds_wm_pxi) wm_step();
     REG32(IO + 0x214) = if_state;
     CLOSE();
 }
@@ -364,6 +367,7 @@ void irq_deliver(void) {
         OPEN();
         nds_cpsr = saved;
         in_irq = 0;
+        if (nds_wm_pxi) wm_step(); /* the wireless manager's next answer, now that the game took the last one */
         /* comme OS_IrqHandler_ThreadSwitch : reveiller ceux qui attendaient une interruption */
         if (nds_old_sdk) {
             u16 mask = *(u16 *)irq_queue;

@@ -8,7 +8,7 @@ open networks), so this also works for games without a DSi mode.
 
 | DS layer | What the game does | Here |
 |---|---|---|
-| WM (local wireless) | parent/child, data sharing, MP | `net.c`: WM_* replaced, the data go over TCP between two runtimes (`--net-port`, `--net-join`) |
+| WM (local wireless) | parent/child, data sharing, MP | with `nds_wm_pxi` (HeartGold): the game's WM library stays, `wmsp.c` answers it as the ARM7 does and `lan.c` carries the radio frames over UDP in the format of melonDS's LAN games. Other games: `net.c`, WM_* replaced, the data go over TCP between two runtimes (`--net-port`, `--net-join`) |
 | WM infrastructure (DCF) | scan for an access point, associate, send and receive data frames | `wfc.c`: one virtual access point; the game's frames go to a small NAT in the runtime |
 | NWM (DSi mode) | the same, through the DSi's wireless library | `wfc.c`, `wfc_nwm_*`: the same access point and NAT (`DSI.md`) |
 | WCM, SOC / CPS, SSL | association (WEP), DHCP, TCP/IP, DNS, SSL: all game code | unchanged: the game's own stack runs over the virtual access point |
@@ -25,7 +25,7 @@ and carries the game's TCP and UDP over the platform's sockets.
 | Stage | Content | Status |
 |---|---|---|
 | W1 | `os_tcp_*` on the 3DS over soc:U (non-blocking, as `os_posix.c`); soc:U opened at the first use, closed by `os_exit` | done; checked on a New 3DS: connect, send and receive with a PC on the LAN |
-| W2 | `net.c` (local wireless over TCP) usable on the 3DS: `--net-port` / `--net-join` in `args_<code>.txt` | code shared with the PC; a game-level test needs two runtimes (two consoles, or a console and the PC build): user operation |
+| W2 | local wireless between the runtime and melonDS (or another runtime) over the LAN: `wmsp.c`, `lan.c` | HeartGold: a Colosseum single battle between a New 3DS and melonDS works, with the 3DS as LAN guest and as LAN host (below). Not tested: two consoles, more than two players, trades, the Union Room. Black and Black 2 still use the older path of `net.c` |
 | W3 | WM infrastructure functions (scan, connect, DCF) located and replaced; the NAT over `os_tcp_*` and `os_udp_*`; first target: the game's Wi-Fi connection test against a test server on the LAN | Pokemon Black 2: done (ARP, DHCP, DNS, ICMP echo, TCP, UDP; checked on a New 3DS, below). HeartGold: done (its WM library is shared with the local wireless, below) |
 | W4 | the servers: the owner chose Wiimmfi. Its DNS (`--wfc-dns`), and the game's host names and login URL rewritten in memory (`--wfc-text`) | Pokemon Black 2: login, GameSpy profile server and Mystery Gift work, from the menu to the gift and back to the title (below). HeartGold: login and Mystery Gift work the same way. Not tested yet: HeartGold's own online play, and play between two consoles (UDP between players) |
 
@@ -56,6 +56,54 @@ https://nas.nintendowifi.net=http://nas.wiimmfi.de
 .gs.nintendowifi.net=.gs.wiimmfi.de
 ```
 
+## Local wireless with melonDS (W2)
+
+For a game with `nds_wm_pxi` in `patches.json`. Both sides run the same game on one LAN. Arguments in `args_<code>.txt`:
+
+- `--wlan-join <a.b.c.d>[:<port>]`: join the LAN game hosted by melonDS at that address (melonDS: "Host LAN game").
+- `--wlan-host [<port>]`: host the LAN game here (default port 7064). In melonDS join by address, with the 3DS's own: the 3DS
+  does not announce its game, so it is not in melonDS's list.
+- `--wlan-name <name>`: the player's name in melonDS's player list.
+- `--wlan-mac <n>`: the last byte of the DS's MAC address, for two machines that would have the same one.
+- `--wlan-log`: log the session, the WM commands, and every 10 seconds the radio's numbers.
+
+Who hosts the LAN game and who is the parent in the game are independent. Without `--wlan-join` and `--wlan-host` nothing is
+opened on the network, and the game finds nobody around it.
+
+How it works:
+
+- `wmsp.c` is the ARM7's wireless manager as the game's library sees it: commands and answers over PXI tag 10, the status
+  block, scan, beacons, association, the MP exchange (poll, answers, acknowledgement) and its port queues. Data sharing and
+  everything above is the game's own code. The access point of `wfc.c` is one more station in the scan, so the Nintendo Wi-Fi
+  Connection works in the same build.
+- `lan.c` is the network: the small part of ENet that a LAN game uses, melonDS's session messages, and the radio frames. It
+  has its own thread, started when the game first switches the wireless on: melonDS waits at most 25 ms for a child's
+  answer, so an answer cannot wait for the game.
+- Times matter. An answer dated before the end of the poll on the air is dropped by melonDS, so it is dated with the poll's
+  air time added. A poll that cannot be kept (the game is loading) gets an empty answer: the parent then sends its data again.
+- When the game stands still (HeartGold does for about a second when the group's leader accepts a member), no radio frame
+  leaves, where a DS's ARM7 goes on polling. A melonDS child then stands still too, waiting for its parent. That time is
+  left out of the radio's clock (`radio_time`): otherwise the child is late by all of it afterwards and the link is lost.
+- A melonDS child follows the parent's clock. When its emulation is slowed it falls behind for good, all of its answers come too
+  late, and the game reports a communication error. So the parent's radio clock is held back to the child's
+  (`clock_follow`).
+- The answer to WM_MeasureChannel is the channel, then how busy it is. In the other order the game measured the first channel
+  for ever.
+
+Checked with HeartGold on a New 3DS and melonDS's core (its LAN code and a small front end without a window) on a PC, on
+copies of a save, a Colosseum single battle:
+
+| | New 3DS joins, melonDS leads | New 3DS hosts and leads, melonDS joins |
+|---|---|---|
+| Group, battle room, both players' movement | works | works |
+| Battle | 2 turns, the same on both sides | 3 turns, the same on both sides |
+| Speed of the game on the 3DS | 57 to 61 frames per second in most seconds | the same |
+| Speed of melonDS | 45 to 59 frames per second | 50 to 56 frames per second |
+| Polls the child did not answer in time | about 9 % | about 2 % |
+
+Not checked: melonDS's own window (its "Host LAN game" and join dialogs), two consoles, more than two players, trades, the
+Union Room, Download Play.
+
 ## Findings
 
 - Pokemon Black 2 (IREO) carries DWC 5.3 for TwlSDK (`TWLDWC_5_3_PATCH1_SSLGDB4`) and libVCT 1.4.1 (voice chat);
@@ -63,8 +111,6 @@ https://nas.nintendowifi.net=http://nas.wiimmfi.de
 - Pokemon Black 2's names listed "WM_Enable" at 0x0208714c, but that function is `strtod(s, NULL)` (atof), used by
   the online overlay 11: the wrong name is removed. Its WM library is Thumb code in the main program (API ids sent
   over PXI tag 10 from 0x020809a8), its WCM (scan, connect, DCF) is in overlay 11.
-- The PC side of the local wireless tests (W2) is melonDS (owner's decision): W2 has to speak melonDS's local
-  multiplayer protocol, not the runtime-to-runtime one of `net.c`.
 - Official Nintendo Wi-Fi Connection servers are closed: W4 needs a replacement server, chosen by the user.
 - Pokemon Black 2's NINTENDO WFC SETTINGS starts a separate program (`/dwc/utility.bin`, through a soft reset)
   that the runtime does not run. Instead `nds_wfc_profile` writes connection 1 into the emulated NVRAM (SSID
@@ -103,9 +149,8 @@ https://nas.nintendowifi.net=http://nas.wiimmfi.de
 
 ### HeartGold (IPKE)
 
-- NitroSDK: one WM library (0x020de248-0x020e0e94) serves the local wireless and the infrastructure connection. The
-  `wcm_*` functions of `wfc.c` choose by the callback: one inside the game's WCM library (`nds_wcm_start` to
-  `nds_wcm_end`) goes to the virtual access point, any other one gets a local answer or `net.c`'s.
+- NitroSDK: one WM library (0x020de248-0x020e0e94) serves the local wireless and the infrastructure connection. It is not
+  replaced any more: `nds_wm_pxi` answers it at the ARM7's side (`wmsp.c`), for both.
 - The main menu itself listens for local gifts at each start, through the local wireless: without a complete
   answer (WM_Initialize, WM_SetPortCallback) it waited forever.
 - Before going online the game asks the ARM7 for the wireless video memory (WVR, PXI tag 15) and waits:

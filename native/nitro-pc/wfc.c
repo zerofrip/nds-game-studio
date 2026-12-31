@@ -741,6 +741,18 @@ static void nwm_deliver(const Frame *f) {
     call_game(nwm_cb, d, sizeof d);
 }
 
+/* a received frame for WM's receive buffer: its header, then the body */
+static void dcf_frame(u8 *r, const Frame *f) {
+    nds_zero(r, 0x2C);
+    *(u16 *)(r + 6) = (u16)f->len;
+    r[0xF] = 0x30;                        /* signal strength */
+    r[0x14] = 0x08; r[0x15] = 0x02;       /* 802.11 data frame from the access point */
+    nds_copy(r + 0x18, ds_mac, 6);
+    nds_copy(r + 0x1E, ap_mac, 6);
+    nds_copy(r + 0x24, ap_mac, 6);
+    nds_copy(r + 0x2C, f->body, f->len);
+}
+
 /* ------------------------------------------------------------------ interrupt: callbacks, then frames */
 void wfc_irq(void) {
     if (!active) return;
@@ -762,15 +774,7 @@ void wfc_irq(void) {
         Frame *f = &rx[rx_r % RX_FRAMES];
         rx_r++;
         if (0x2C + f->len > dcf_size) continue;
-        u8 *r = DS(dcf_buf);
-        nds_zero(r, 0x2C);
-        *(u16 *)(r + 6) = (u16)f->len;
-        r[0xF] = 0x30;                        /* signal strength */
-        r[0x14] = 0x08; r[0x15] = 0x02;       /* 802.11 data frame from the access point */
-        nds_copy(r + 0x18, ds_mac, 6);
-        nds_copy(r + 0x1E, ap_mac, 6);
-        nds_copy(r + 0x24, ap_mac, 6);
-        nds_copy(r + 0x2C, f->body, f->len);
+        dcf_frame(DS(dcf_buf), f);
         u16 d[0x40] __attribute__((aligned(4)));
         nds_zero(d, sizeof d);
         d[0] = API_START_DCF;
@@ -966,6 +970,24 @@ u32 wfc_wm_set_mp_data(void) { return local_call("set_mp_data"); }
 u32 wfc_wm_end_mp(void) { return local_call("end_mp"); }
 u32 wfc_wm_set_game_info(void) { return local_call("set_game_info"); }
 u32 wfc_wm_measure_channel(void) { return local_call("measure_channel"); }
+
+/* ------------------------------------------------------------------ the access point alone, for a game with its own WM
+ * library (wmsp.c) */
+void wfc_ap_connect(int on) { nat_reset(); connected = on; if (logging) nds_log("wfc: %s", on ? "associated" : "left"); }
+int wfc_ap_is(const u8 *bssid) { for (int i = 0; i < 6; i++) if (bssid[i] != ap_mac[i]) return 0; return 1; }
+void wfc_ap_describe(u8 *b, const u8 *bssid, const u8 *ssid, u32 ssid_len, u32 channel) {
+    bss_fill(b, bssid, ssid, ssid_len, channel);
+    *(u16 *)b = BSS_BYTES / 2;
+}
+void wfc_ap_send(u32 data, u32 size) { if (size <= FRAME_MAX) nat_in(DS(data), size); }
+/* the next frame for the game, with the header of WM's receive buffer; its size, 0 when there is none */
+u32 wfc_ap_receive(u8 *r, u32 max) {
+    while (rx_r != rx_w) {
+        const Frame *f = &rx[rx_r++ % RX_FRAMES];
+        if (0x2C + f->len <= max) { dcf_frame(r, f); return 0x2C + f->len; }
+    }
+    return 0;
+}
 
 /* ------------------------------------------------------------------ the DSi's wireless (TwlSDK's NWM), in DSi mode
  * The game's WCM takes NWM instead of WM when it runs in DSi mode. Its commands go to the ARM7 and end with an event that

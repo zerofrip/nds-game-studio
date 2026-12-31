@@ -490,11 +490,12 @@ void os_tcp_close(u32 s) { closesocket(s); }
 static u16 swap16(u32 v) { return (u16)((v & 0xFF) << 8 | (v >> 8 & 0xFF)); }
 static u32 swap32(u32 v) { return v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF0000) | v << 24; }
 
-u32 os_udp_open(void) {
+u32 os_udp_open(void) { return os_udp_open_port(0); }
+u32 os_udp_open_port(u32 port) {
     tcp_start();
     u32 s = (u32)socket(2, 2, 17), on = 1;
     if (s == OS_NO_SOCKET) return s;
-    SockAddr at = {2, 0, 0, {0}};
+    SockAddr at = {2, swap16(port), 0, {0}};
     if (bind(s, &at, sizeof at)) {
         closesocket(s);
         return OS_NO_SOCKET;

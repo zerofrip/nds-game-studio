@@ -454,10 +454,11 @@ int os_tcp_recv(u32 s, void *buf, u32 max) {
 
 void os_tcp_close(u32 s) { close((int)s); }
 
-u32 os_udp_open(void) {
+u32 os_udp_open(void) { return os_udp_open_port(0); }
+u32 os_udp_open_port(u32 port) {
     int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s < 0) return OS_NO_SOCKET;
-    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = 0, .sin_addr.s_addr = htonl(INADDR_ANY)};
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((u16)port), .sin_addr.s_addr = htonl(INADDR_ANY)};
     if (bind(s, (struct sockaddr *)&at, sizeof at)) {
         close(s);
         return OS_NO_SOCKET;
