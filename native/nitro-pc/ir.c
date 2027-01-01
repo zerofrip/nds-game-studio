@@ -8,8 +8,8 @@
  * The bytes are carried as they are on the air (the games XOR all of them with 0xAA); what they mean is the game's business, the
  * log's names aside.
  *
- * --ir-lan <a.b.c.d>[:<port>]: the other side is a program on the network (tools/ir_peer.py). Without it nobody answers, as with no
- * other DS around. A datagram is a number, one byte, then the packet. The games never say a thing twice: one packet lost and the
+ * The packets go through the 3DS's infrared port (os_ir.c); on the other platforms nobody answers, as with no other DS around.
+ * --ir-lan <a.b.c.d>[:<port>]: the other side is a program on the network instead (tools/ir_peer.py). A datagram is a number, one byte, then the packet. The games never say a thing twice: one packet lost and the
  * link is over. A Wi-Fi loses some, so the last packet goes out again, with the same number, at each look at the receiver that
  * finds nothing, and the other side answers the same again.
  * --ir-log: each packet in the log. */
@@ -60,6 +60,7 @@ static int link_up(void) {
 
 static void packet_send(u32 n) {
     log_packet("out", out + 1, n);
+    if (!peer_addr) { os_ir_send(out + 1, n); return; }
     if (!link_up()) return;
     out[0]++;
     out_len = n + 1;
@@ -74,6 +75,12 @@ static void packet_look(void) {
     int old = now - looked > IDLE, n;
     looked = now;
     in_len = 0;
+    if (!peer_addr) {
+        n = os_ir_recv(in, sizeof in);
+        if (n > 0 && !old) in_len = (u32)n, log_packet("in", in, in_len);
+        else empty++;
+        return;
+    }
     if (!link_up()) return;
     for (int i = 0; i < 64 && (n = os_udp_recv(sock, came, sizeof came, &addr, &port)) >= 0; i++) {
         if (old || n < 2 || addr != peer_addr || came[0] == seen) continue;

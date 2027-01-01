@@ -4,11 +4,12 @@ Goal: the infrared features of the Pokemon cartridges over the 3DS's own infrare
 
 | Target | Games | Status |
 |---|---|---|
-| A real DS with the game's cartridge | Pokemon Black, Black 2 | R1 and R2 done (network only, see Results), R3-R6 planned |
+| A real DS with the game's cartridge | Pokemon Black, Black 2 | R1 and R2 done, R3 done but for the buttons pressed by hand, R4 ready to try, R5 and R6 planned (see Results) |
 | Pokewalker | HeartGold | planned, after R6: stage P1. No device to test with for now |
 
-The games cannot use the 3DS's infrared port yet: so far the chip in the cartridge is there, and the other side is a test program on
-the PC, over the network. Without it a search ends with "There were no gifts to be found...", as with no other DS around. Only Mystery Gift,
+Black and Black 2 send and receive through the 3DS's infrared port, but no DS has been in front of it yet: whether the two
+understand each other is not known. What was tried is a test program on the PC, over the network, as the other side.
+Without another side a search ends with "There were no gifts to be found...", as with no other DS around. Only Mystery Gift,
 GET VIA INFRARED, was tried. This file is about infrared only: local wireless with a real DS is another subject (`WIFI.md` covers the 3DS with melonDS).
 
 ## What is known
@@ -55,9 +56,14 @@ so the largest packets really used must be 181 or less.
 
 ### The 3DS side
 
-- `ir:u` (libctru: `ir.h`) gives raw bytes: bit rate value 3 is 115200 bit/s. With its variable length flag a receive goes on for
-  ever into a ring buffer, and its event is signalled each time the signal stops: that is where a packet ends. This is from
-  the documentation on 3dbrew, not tried yet.
+- `ir:u` (libctru: `ir.h`) gives raw bytes: bit rate value 3 is 115200 bit/s. It sends or receives, never both. **It is no use for the
+  games' packets:** of packets longer than 64 bytes (the size of the chip's FIFO) many never end, between 1 and 17 of 20 depending
+  on the length, 13 to 15 of 20 at the 82 bytes of the games' data. Up to 64 bytes none failed.
+- The port is an NXP SC16IS750 (UART, infrared mode, two FIFOs of 64 bytes; public data sheet), device 13 of `i2c::IR`. That service
+  has one session, held by the system's module: asking for another waits for ever. Luma3DS's system call 0xB0 (operation 0) gives a
+  handle to the session there is. One register takes about 0.2 ms.
+- The chip's output pin 0 turns the transceiver off: 1 between `ir:u`'s transfers, 0 during them. With both ways on, the port hears
+  its own light.
 - The 3DS's port can talk to this family of devices: published homebrew (pwalkerHax, PocketPKMN) exchanges data with a real
   Pokewalker, PocketPKMN on a New 3DS XL by its own account. They are GPL: nothing is copied from them.
 - No report was found of a 3DS program talking to a DS cartridge's chip. The Pokewalker talks to that same chip and to the 3DS,
@@ -75,9 +81,11 @@ so the largest packets really used must be 181 or less.
   - `--ir-lan <a.b.c.d>[:<port>]`: packets over UDP (port 7065) to a test peer on the PC. No hardware. A datagram is a number
     (one byte), then the packet. A Wi-Fi loses some and the games do not repeat: the last packet goes out again with the same
     number at up to four looks that find nothing, and the peer answers the same number with the same answer. For this transport only.
-  - none: for now nobody answers; from R3 on, the 3DS's port (`os_ir_*` in `os_3ds.c`; the other platforms have none).
-- R3: the port is open only while the game uses it: from the first send or receive command until some seconds without any.
-- R3: a thread of its own receives. The receiver is off, or its bytes are dropped, while sending: the port can hear itself.
+  - none: the 3DS's port (`os_ir_*`; the other platforms have none).
+- `os_ir.c`: `ir:u` powers the port and sets the speed, then a thread drives the chip itself. It looks for bytes every 2 ms; a silence of
+  1.5 ms ends a packet. The port is open from the first send or receive command until 5 seconds without any.
+- The receiver is off while sending: the port can hear itself.
+- `tools/ir_probe`: a 3DS program for R3 and R4, without a game.
 - `--ir-log`: each packet with its time, type and length, not its contents.
 - `tools/ir_peer.py`: the other side for tests: connects in either role, answers each packet, has nothing to give. Delay, loss,
   damage and silence on request; `--self-test` needs no runtime.
@@ -88,7 +96,7 @@ so the largest packets really used must be 181 or less.
 |---|---|---|---|
 | R1 | the chip in `ir.c`, `nds_ir` for Black and Black 2 | identity answered; a search sends 0xFC; save and card reads as before | no |
 | R2 | `--ir-lan` and `ir_peer.py` | the game connects with the peer as the one that searches and as the one that answers, keeps the link for 5 minutes, sends 0xF4 at the end, and reports a lost peer cleanly | no |
-| R3 | `os_ir_*` over `ir:u` | the port opens and closes 50 times; ZL, ZR and the C-stick still work afterwards (the same system module reads them); the game's speed is unchanged | once: a New 3DS, ZL, ZR and the C-stick pressed by hand |
+| R3 | `os_ir_*` | the port opens and closes 50 times; ZL, ZR and the C-stick still work afterwards (the same system module reads them); the game's speed is unchanged | once: a New 3DS, ZL, ZR and the C-stick pressed by hand |
 | R4 | first contact: a small test program that only listens, then answers 0xFC with 0xFA | 0x56 is received from a searching DS, then 0xF8 | yes: a DS and a cartridge |
 | R5 | the game itself against the DS, on copies of the save | each side once as the one that searches; then, one by one: friend code exchange, trade, battle, and Black 2's Mystery Gift by infrared | yes |
 | R6 | measurements and limits | packets lost and answer times by distance, angle, light and charger; 20 connections in a row; results in this file | yes |
@@ -114,6 +122,20 @@ On a New 3DS in DS mode, Black 2 and Black, test saves, the peer on a PC with a 
 - An answer over the network takes 42 ms in the middle and 62 ms at the 95th percentile. That is why `ir_peer.py` waits 300 ms by default
   before it gives up; with the 100 ms of a real game the peer itself ended 65 connections in a test like the first one.
 
+### Results of R3
+
+On a New 3DS, 2 January 2027, with `tools/ir_probe`:
+
+- Opened and closed 50 times without an error. ir:rst went on writing its samples (ZL, ZR, C-stick) beside the open port and after each closing.
+  The buttons themselves are still to be pressed by hand.
+- Straight through the chip, 20 times each: 82 bytes left in 10 to 12 ms (7 ms on the air; the test reads what comes back meanwhile), and the
+  port heard all of its own bytes right at 1, 4, 64, 65 and 82 bytes. At 128 and 181 bytes some were missed: the test was late reading
+  while it also sent. The games never do both at once.
+- `os_ir.c` sent 50 packets of 82 bytes and 80 calls with no error and no silence inside a packet.
+- Black 2, Mystery Gift, GET VIA INFRARED: 123 calls sent through the port; the game at 57 to 61 frames per second meanwhile, as before; the
+  port closed by itself when the search was over.
+- Black 2 and Black, the exit keys pressed during the search, with the port open: both end as usual.
+
 R1 and R2 need no infrared device and no user; R3 needs the New 3DS only. R4 decides: if the DS is not heard there, R5 and R6 stop and the result is written here.
 
 For R4 to R6: a DS, DS Lite, DSi or a second 3DS with an original Black, White, Black 2 or White 2 cartridge (the
@@ -124,7 +146,8 @@ a save its owner can spare, and battle and friend codes first.
 
 | Risk | Answer |
 |---|---|
-| `ir:u` and the C-stick's service exclude each other | R3 finds out; close one while the other is open. A second way to the port is the service `i2c::IR` (from 3dbrew's list of services; pwalkerHax uses it; not tried here) |
+| `ir:u` and the C-stick's service exclude each other | ir:rst went on writing its samples beside the open port and after it (R3); ZL, ZR and the C-stick are still to be pressed by hand |
+| the system call 0xB0 is Luma3DS's own | without it the port stays closed and the log says so; the game goes on as with no other DS around |
 | the end of a packet is signalled too late or in the middle | cut by the length of the silence between bytes, measured in R4 |
 | the game's update is late by several images (loading), and the DS ends the link after 100 ms | open: seen in R5. R2 cannot tell it from the delay of the Wi-Fi |
 | the signal is weak or disturbed | short distance; published projects advise running on battery, since a charger disturbed the receiver |

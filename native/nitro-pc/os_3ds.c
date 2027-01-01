@@ -511,6 +511,7 @@ void os_exit(u32 code) {
      * while exit() closes the services; sound only touches the runtime's memory and the DSP buffers, released by
      * ndspExit before; the render thread's GPU work is ended by pica_exit. */
     if (audio_open) ndspExit();
+    os_ir_close();
     if (soc_state > 0) { /* in a thread of its own, for 2 s at most: without the Wi-Fi it may never return */
         Thread t = threadCreate(soc_close, 0, 0x2000, 0x30, -2, false);
         if (t) threadJoin(t, 2000000000ull);

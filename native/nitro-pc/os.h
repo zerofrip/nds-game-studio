@@ -128,6 +128,12 @@ void os_udp_close(u32 s);
  * socket opens, and the calls above return at once (a datagram counts as sent). */
 u32 os_net_losses(void);
 
+/* The 3DS's infrared port (os_ir.c), for ir.c: packets as they are on the air, at 115200 bits per second. Nothing waits. The port opens at
+ * the first call and closes after 5 s without one. */
+int os_ir_send(const void *data, u32 size); /* 1: taken, in place of one that is still waiting. 0: no port */
+int os_ir_recv(void *buf, u32 max);         /* bytes of the newest packet, once; -1: none, or no port */
+void os_ir_close(void);                     /* now and for good: the program ends */
+
 /* ------------------------------------------------------------------ exceptions du processeur (registres a effets, --with-c) */
 enum { OS_FAULT_OTHER = 0, OS_FAULT_ACCESS, OS_FAULT_STEP };
 enum { OS_REG_SP = 0, OS_REG_BP };
