@@ -731,6 +731,7 @@ void nds_start(void) {
     arm7_init();
     io_init();
     if (nds_twl_info_offset) twl_settings();
+    wm_start(); /* after io_init, which copies the system area for the TwlSDK games: the allowed channels are written there */
     present_init();
     nds_mods_load(); /* apres present_init : langue et messages vers le launcher */
     {

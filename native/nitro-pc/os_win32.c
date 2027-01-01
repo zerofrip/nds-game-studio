@@ -521,6 +521,7 @@ int os_udp_recv(u32 s, void *buf, u32 max, u32 *addr, u32 *port) {
 }
 
 void os_udp_close(u32 s) { closesocket(s); }
+u32 os_net_losses(void) { return 0; } /* the system reports errors by itself */
 
 u32 os_resolve(const char *host) {
     tcp_start();

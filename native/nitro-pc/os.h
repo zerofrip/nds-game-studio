@@ -124,6 +124,9 @@ int os_udp_send(u32 s, u32 addr, u32 port, const void *data, u32 size);
 /* Bytes of the next datagram, with its sender; -1 when there is none for now. */
 int os_udp_recv(u32 s, void *buf, u32 max, u32 *addr, u32 *port);
 void os_udp_close(u32 s);
+/* counts the losses of the network: a socket opened before the last one is of no use. While the network is away no
+ * socket opens, and the calls above return at once (a datagram counts as sent). */
+u32 os_net_losses(void);
 
 /* ------------------------------------------------------------------ exceptions du processeur (registres a effets, --with-c) */
 enum { OS_FAULT_OTHER = 0, OS_FAULT_ACCESS, OS_FAULT_STEP };

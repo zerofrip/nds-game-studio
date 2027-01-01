@@ -580,10 +580,16 @@ static void counts_log(u32 now) {
 }
 
 static void lan_thread(void *arg) {
-    u32 slow = 0;
+    u32 slow = 0, losses = os_net_losses();
     os_thread_set_high_priority(); /* it sleeps most of the time, and an answer must not wait for a busy thread of its core */
     for (;;) {
         u32 now = lan_ms();
+        if (losses != os_net_losses()) { /* the Wi-Fi went away: everybody is gone, and the session starts again when it is back */
+            losses = os_net_losses();
+            for (int i = 0; i < PEERS; i++) if (L->peer[i].state != P_FREE) lost(&L->peer[i], "no network");
+            if (sock != OS_NO_SOCKET) os_udp_close(sock);
+            sock = OS_NO_SOCKET;
+        }
         if (sock == OS_NO_SOCKET) {
             if (!sock_retry || now - sock_retry > 2000) {
                 sock_retry = now | 1;

@@ -8,7 +8,7 @@ open networks), so this also works for games without a DSi mode.
 
 | DS layer | What the game does | Here |
 |---|---|---|
-| WM (local wireless) | parent/child, data sharing, MP | with `nds_wm_pxi` (HeartGold): the game's WM library stays, `wmsp.c` answers it as the ARM7 does and `lan.c` carries the radio frames over UDP in the format of melonDS's LAN games. Other games: `net.c`, WM_* replaced, the data go over TCP between two runtimes (`--net-port`, `--net-join`) |
+| WM (local wireless) | parent/child, data sharing, MP | with `nds_wm_pxi` (HeartGold, Black, Black 2): the game's WM library stays, `wmsp.c` answers it as the ARM7 does and `lan.c` carries the radio frames over UDP in the format of melonDS's LAN games. Other games: `net.c`, WM_* replaced, the data go over TCP between two runtimes (`--net-port`, `--net-join`) |
 | WM infrastructure (DCF) | scan for an access point, associate, send and receive data frames | `wfc.c`: one virtual access point; the game's frames go to a small NAT in the runtime |
 | NWM (DSi mode) | the same, through the DSi's wireless library | `wfc.c`, `wfc_nwm_*`: the same access point and NAT (`DSI.md`) |
 | WCM, SOC / CPS, SSL | association (WEP), DHCP, TCP/IP, DNS, SSL: all game code | unchanged: the game's own stack runs over the virtual access point |
@@ -25,7 +25,7 @@ and carries the game's TCP and UDP over the platform's sockets.
 | Stage | Content | Status |
 |---|---|---|
 | W1 | `os_tcp_*` on the 3DS over soc:U (non-blocking, as `os_posix.c`); soc:U opened at the first use, closed by `os_exit` | done; checked on a New 3DS: connect, send and receive with a PC on the LAN |
-| W2 | local wireless between the runtime and melonDS (or another runtime) over the LAN: `wmsp.c`, `lan.c` | HeartGold: a Colosseum single battle between a New 3DS and melonDS works, with the 3DS as LAN guest and as LAN host (below). Not tested: two consoles, more than two players, trades, the Union Room. Black and Black 2 still use the older path of `net.c` |
+| W2 | local wireless between the runtime and melonDS (or another runtime) over the LAN: `wmsp.c`, `lan.c` | HeartGold: a Colosseum single battle between a New 3DS and melonDS works, with the 3DS as LAN guest and as LAN host (below). Black and Black 2: a Union Room single battle to its end (below). Not tested: two consoles, more than two players, trades |
 | W3 | WM infrastructure functions (scan, connect, DCF) located and replaced; the NAT over `os_tcp_*` and `os_udp_*`; first target: the game's Wi-Fi connection test against a test server on the LAN | Pokemon Black 2: done (ARP, DHCP, DNS, ICMP echo, TCP, UDP; checked on a New 3DS, below). HeartGold: done (its WM library is shared with the local wireless, below) |
 | W4 | the servers: the owner chose Wiimmfi. Its DNS (`--wfc-dns`), and the game's host names and login URL rewritten in memory (`--wfc-text`) | Pokemon Black 2: login, GameSpy profile server and Mystery Gift work, from the menu to the gift and back to the title (below). HeartGold: login and Mystery Gift work the same way. Not tested yet: HeartGold's own online play, and play between two consoles (UDP between players) |
 
@@ -101,8 +101,27 @@ copies of a save, a Colosseum single battle:
 | Speed of melonDS | 45 to 59 frames per second | 50 to 56 frames per second |
 | Polls the child did not answer in time | about 9 % | about 2 % |
 
-Not checked: melonDS's own window (its "Host LAN game" and join dialogs), two consoles, more than two players, trades, the
-Union Room, Download Play.
+Checked with Pokemon Black and Black 2 the same way (DS mode, on copies of a save), in the Union Room: both players see each
+other, talk, one proposes a single battle, both choose their Pokemon, and the battle goes to its end with the same result on
+both sides.
+
+| | New 3DS joins the LAN game | New 3DS hosts the LAN game |
+|---|---|---|
+| Black | battle to the end; 10 minutes in the room before it without a loss | battle to the end |
+| Black 2 | battle to the end | battle to the end |
+
+Not checked: melonDS's own window (its "Host LAN game" and join dialogs), two consoles, more than two players, trades,
+HeartGold's Union Room, the DSi mode builds' local wireless, Download Play.
+
+When the 3DS loses its Wi-Fi during a game (tried by switching the wireless off for 30 seconds in Black's Union Room, then
+on again):
+
+- The game goes on; the other players are gone after a few seconds. Before, a call into the system's network services did not
+  return, and the exit keys froze the console. `os_3ds.c` now reads the state of the connection from the page the system
+  shares with every program, and makes no network call while it is not connected.
+- Known limit: the connection did not come back while the game ran, also when asked for (ACU_ConnectAsync). After the exit
+  the screen stayed black and the console had to be restarted; the log was complete by then (the runtime writes the save
+  before it closes the log). Not known: whether a loss that is the access point's doing ends the same way.
 
 ## Findings
 
@@ -145,7 +164,9 @@ Union Room, Download Play.
   NVRAM's Wi-Fi part (0x3F000-0x3FDFF) in `<save>.wfc` next to the save; without it each start was a new console and
   the game asked to replace the user information in its save (which would lose its friend list).
 - Online, Pokemon Black 2 has about 15 threads; with 256 KB host stacks its heap ran out (`pile impossible`). The
-  deepest of them used 5.6 KB (measured on the console), so `nds_thread_stack` is 128 KB now.
+  deepest of them used 5.6 KB (measured on the console), so `nds_thread_stack` was made
+  128 KB. With its own WM library kept (`nds_wm_pxi`) the heap ran out again, at the second connection to the gift's server:
+  64 KB for Black 2 now.
 
 ### HeartGold (IPKE)
 
@@ -158,7 +179,7 @@ Union Room, Download Play.
 - `nds_irq_mode`: OS_Sleep's alarm lives on the sleeping thread's stack. Without the processor's interrupt mode in the
   handler, the thread it wakes ran before the handler ended and reused that stack; the handler then put the dead alarm
   back in the alarm list, and the list's links overwrote the DHCP transaction number: every offer was refused.
-- Its threads are created again for each connection: `nds_thread_stack` 128 KB and `nds_stack_reuse`, as in Black 2
+- Its threads are created again for each connection: `nds_thread_stack` 128 KB and `nds_stack_reuse`
   (with 1 MB each the memory ran out just after DHCP).
 - The WM association handler's switch checks its upper bound first (`cmp #N; bgt; cmp #0; addge pc`): `arm2c.py` reads it
   under `switch_more_bounds`.

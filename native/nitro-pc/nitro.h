@@ -167,6 +167,7 @@ void present_flip(int w, int h, u32 frame);
 /* arm7.c */
 void arm7_fifo_send(u32 word);
 void arm7_init(void);
+void wm_start(void); /* wmsp.c */
 void arm7_tick(void);
 void snd_start_output(void);
 

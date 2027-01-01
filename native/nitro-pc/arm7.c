@@ -222,7 +222,6 @@ static void nvram_fifo(u32 data) {
 /* wmsp.c: the wireless manager, for the games that keep their own WM library (nds_wm_pxi) */
 extern const u32 nds_wm_pxi;
 void wm_pxi(u32 addr);
-void wm_start(void);
 
 void arm7_fifo_send(u32 word) {
     u32 tag = word & 31, data = word >> 6;
@@ -283,7 +282,6 @@ void arm7_fifo_send(u32 word) {
 void snd_start_output(void);
 void arm7_init(void) {
     save_load();
-    wm_start();
     snd_start_output();
 }
 void arm7_tick(void) {

@@ -515,6 +515,13 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   again; the field changes a few textures all the time (`nds_tex_partial`), so the table filled up (29 textures in use, 959
   deleted) and the image where that happened was drawn without the missing textures. Counted on a New 3DS with Black 2, two
   similar sessions with a battle: 15 times before, none now.
+- Pokemon Black and Black 2, 3DS: the Union Room works with melonDS over the LAN (`--wlan-join`, `--wlan-host`), to the end of a
+  single battle (`native/WIFI.md`). Both games keep their own wireless library now (`nds_wm_pxi`), as HeartGold does; the
+  Nintendo Wi-Fi Connection goes the same way. The wireless manager starts after the system area is copied for the TwlSDK
+  games: the allowed channels were lost before, and the Union Room ended in a communication error.
+- 3DS, all games: when the console loses its Wi-Fi during a game, the game no longer waits for the system's network services,
+  and the exit keys no longer freeze it before the log and the save are written. Known limit: after that the console has
+  to be restarted (`native/WIFI.md`).
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

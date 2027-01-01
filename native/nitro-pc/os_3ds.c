@@ -14,6 +14,7 @@
  * the first is the ROM. Log: sdmc:/nds2cia/log.txt. */
 #ifdef __3DS__ /* native_build.py compiles every common source on the PC: nothing there */
 #include <3ds.h>
+#include <stdarg.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +55,7 @@ static Handle rom_handle; /* ROM read on demand (os_rom_open), through rom_cache
 static char rom_path[256];
 static u32 rom_size;
 static LightLock rom_lock; /* the game thread and the card interrupt path */
+static LightLock unclosed_lock; /* net_close */
 static LightLock log_lock; /* os_stderr_write runs on every thread; os_exit closes the file */
 static Handle proc;
 
@@ -114,6 +116,7 @@ int main(void) {
     gfxSetDoubleBuffering(GFX_BOTTOM, false);
     mkdir("sdmc:/nds2cia", 0777);
     LightLock_Init(&log_lock);
+    LightLock_Init(&unclosed_lock);
     log_file = fopen(LOG_PATH, is_restarted() ? "a" : "w"); /* a soft reset goes on in the same log */
     svcDuplicateHandle(&proc, CUR_PROCESS_HANDLE);
     if (log_file) fprintf(log_file, "nds2cia: heap %lu KB, linear heap %lu KB, application memory %lu KB\n",
@@ -411,6 +414,8 @@ int os_file_save(const char *path, const void *data, u32 size) {
 static int audio_open;
 static int soc_state; /* soc:U (TCP, below): 0 not tried, 1 open, -1 failed */
 static volatile int launcher_stop, exiting;
+static void net_watch(void);
+static void soc_close(void *arg) { (void)arg; socExit(); }
 /* Soft reset: the program starts again. As a 3dsx, the Homebrew Launcher's loader (Rosalina's "hb:ldr" port: command 2 the
  * file to start next, command 3 its arguments) starts this same file with the game's parameter; the title that carries
  * the 3dsx is relaunched by APT. */
@@ -506,7 +511,11 @@ void os_exit(u32 code) {
      * while exit() closes the services; sound only touches the runtime's memory and the DSP buffers, released by
      * ndspExit before; the render thread's GPU work is ended by pica_exit. */
     if (audio_open) ndspExit();
-    if (soc_state > 0) socExit();
+    if (soc_state > 0) { /* in a thread of its own, for 2 s at most: without the Wi-Fi it may never return */
+        Thread t = threadCreate(soc_close, 0, 0x2000, 0x30, -2, false);
+        if (t) threadJoin(t, 2000000000ull);
+        else socExit();
+    }
     int pica_exit(void);
     if (pica_exit()) gfxExit(); /* gx3d_pica.c: the render thread uses the GPU; still busy, GSP is left to the end of the process */
     if (restarting) restart_prepare();
@@ -716,6 +725,7 @@ static void launcher_thread(void *arg) {
     while (!launcher_stop) {
         gspWaitForVBlank();
         if (launcher_stop) break;
+        net_watch();
         /* the game's frames stopped for 3 s: where its thread is, once per stop (again after 10 s) */
         if (nds_frame != seen_frame) {
             seen_frame = nds_frame;
@@ -788,6 +798,50 @@ static void launcher_thread(void *arg) {
  * blocking sockets, the host name resolved at once. soc:U starts at the first use (a game that never talks to the
  * network never opens it) and gets a buffer from the heap; os_exit closes it. */
 #define SOC_BUF_SIZE 0x80000
+/* When the Wi-Fi goes away, a call into the system's network services returns many seconds later or never (seen on a New
+ * 3DS: the thread inside one, and then the exit, hung). The state is therefore read from the page the system shares with
+ * every program, and soc:U is called only while it says "connected", and not in the first 3 s of that. net_watch
+ * (launcher thread, each screen refresh) is the only writer.
+ * Known limit: after the wireless was switched off and on under a game, the connection did not come back. Asking AC for
+ * one (ACU_ConnectAsync, accepted every time) did not help, and socExit did not return either. */
+#define NET_CONNECTED 2 /* network_state; also seen: 0 wireless on without a connection, 1 on the way down, 7 wireless off */
+static volatile int net_away;
+static volatile u32 net_losses;
+static int net_ok(void) { return !net_away && OS_SharedConfig->network_state == NET_CONNECTED; }
+static void net_line(const char *f, ...) {
+    char line[120];
+    va_list a;
+    va_start(a, f);
+    int n = vsnprintf(line, sizeof line, f, a);
+    va_end(a);
+    os_stderr_write(line, (u32)(n < (int)sizeof line ? n : (int)sizeof line - 1));
+}
+static void net_watch(void) {
+    static int back;
+    if (soc_state <= 0) return;
+    u8 now = OS_SharedConfig->network_state;
+    if (now != NET_CONNECTED) {
+        back = 0;
+        if (!net_away) {
+            net_away = 1;
+            net_losses++;
+            net_line("nds2cia: the Wi-Fi is gone (state %u)\n", now);
+        }
+    } else if (net_away && ++back > 180) {
+        net_away = 0;
+        net_line("nds2cia: the Wi-Fi is back\n");
+    }
+}
+u32 os_net_losses(void) { return net_losses; }
+/* closing is a call too: what is closed while the Wi-Fi is away waits for the next socket opened after it is back */
+static int unclosed[32];
+static volatile u32 unclosed_n;
+static void net_close(int s) {
+    if (net_ok()) { close(s); return; }
+    LightLock_Lock(&unclosed_lock);
+    if (unclosed_n < 32) unclosed[unclosed_n++] = s;
+    LightLock_Unlock(&unclosed_lock);
+}
 static void *soc_buf;
 static int soc_up(void) {
     if (!soc_state) {
@@ -802,7 +856,13 @@ static int soc_up(void) {
             soc_buf = 0;
         }
     }
-    return soc_state > 0;
+    if (soc_state <= 0 || !net_ok()) return 0;
+    if (unclosed_n) {
+        LightLock_Lock(&unclosed_lock);
+        while (unclosed_n) close(unclosed[--unclosed_n]);
+        LightLock_Unlock(&unclosed_lock);
+    }
+    return 1;
 }
 
 static void tcp_setup(int s) {
@@ -826,6 +886,7 @@ u32 os_tcp_listen(u32 port) {
 }
 
 u32 os_tcp_accept(u32 listener) {
+    if (!net_ok()) return OS_NO_SOCKET;
     int s = accept((int)listener, 0, 0);
     if (s < 0) return OS_NO_SOCKET;
     tcp_setup(s);
@@ -847,18 +908,20 @@ u32 os_tcp_connect(const char *host, u32 port) {
 }
 
 int os_tcp_send(u32 s, const void *data, u32 size) {
+    if (!net_ok()) return -1;
     ssize_t sent = send((int)s, data, size, 0);
     if (sent >= 0) return (int)sent;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOTCONN || errno == EINPROGRESS || errno == EINTR ? 0 : -1;
 }
 
 int os_tcp_recv(u32 s, void *buf, u32 max) {
+    if (!net_ok()) return 0; /* as a closed connection */
     ssize_t got = recv((int)s, buf, max, 0);
     if (got >= 0) return (int)got;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOTCONN || errno == EINPROGRESS || errno == EINTR ? -1 : 0;
 }
 
-void os_tcp_close(u32 s) { close((int)s); }
+void os_tcp_close(u32 s) { net_close((int)s); }
 
 u32 os_udp_open(void) {
     if (!soc_up()) return OS_NO_SOCKET;
@@ -877,12 +940,14 @@ u32 os_udp_open_port(u32 port) {
 }
 
 int os_udp_send(u32 s, u32 addr, u32 port, const void *data, u32 size) {
+    if (!net_ok()) return 1; /* lost, as any datagram may be */
     struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((u16)port), .sin_addr.s_addr = htonl(addr)};
     if (sendto((int)s, data, size, 0, (struct sockaddr *)&at, sizeof at) >= 0) return 1;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : 1;
 }
 
 int os_udp_recv(u32 s, void *buf, u32 max, u32 *addr, u32 *port) {
+    if (!net_ok()) return -1;
     struct sockaddr_in from;
     socklen_t n = sizeof from;
     ssize_t got = recvfrom((int)s, buf, max, 0, (struct sockaddr *)&from, &n);
@@ -892,7 +957,7 @@ int os_udp_recv(u32 s, void *buf, u32 max, u32 *addr, u32 *port) {
     return (int)got;
 }
 
-void os_udp_close(u32 s) { close((int)s); }
+void os_udp_close(u32 s) { net_close((int)s); }
 
 u32 os_resolve(const char *host) {
     if (!soc_up()) return 0;
