@@ -77,7 +77,8 @@ int io_irq_ready(void) {
     return (REG32(IO + 0x210) & if_state) != 0;
 }
 
-extern const u32 nds_old_sdk, nds_card_bus, nds_dma_edge, nds_gxfifo_irq;
+extern const u32 nds_old_sdk, nds_card_bus, nds_dma_edge, nds_gxfifo_irq, nds_ir;
+u8 ir_spi(u8 byte, int more); /* ir.c */
 static u32 gx_fifo_cond; /* GXSTAT bits 30-31 ecrits par le jeu (nds_gxfifo_irq) */
 
 /* ------------------------------------------------------------------ DMA */
@@ -555,6 +556,9 @@ void io_after_write(u32 addr) {
     } else if (word == 0x184) {
         if (REG32(IO + 0x184) & 8) fifo_r = fifo_w;
         REG32(IO + 0x184) &= ~0x4008u; /* bits d'action, pas d'etat */
+    } else if (nds_ir && r == 0x1A2) { /* a byte on the card's serial bus (bits 15 and 13: on, serial): the infrared chip, at once */
+        u32 ctl = REG16(IO + 0x1A0);
+        if ((ctl & 0xA000) == 0xA000) REG16(IO + 0x1A2) = ir_spi(REG8(IO + 0x1A2), (ctl & 0x40) != 0);
     } else if (word == 0x1A4) {
         /* commande de carte : pret tout de suite. Sans DMA, le seul mot lu ainsi est l'identifiant de la rom */
         if (REG32(IO + 0x1A4) >> 31 && !card_rom_read()) {

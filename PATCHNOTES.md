@@ -522,6 +522,8 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
 - 3DS, all games: when the console loses its Wi-Fi during a game, the game no longer waits for the system's network services,
   and the exit keys no longer freeze it before the log and the save are written. Known limit: after that the console has
   to be restarted (`native/WIFI.md`).
+- Pokemon Black and Black 2: the infrared chip of the cartridge answers, so that Mystery Gift by infrared finds another side. For now that is
+  only a test program on the network (`--ir-lan`, `native/tools/ir_peer.py`); a real DS comes later (`native/IR.md`).
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

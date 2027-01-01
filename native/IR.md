@@ -1,15 +1,15 @@
-# Infrared (plan)
+# Infrared
 
 Goal: the infrared features of the Pokemon cartridges over the 3DS's own infrared port (the black window on the back).
 
 | Target | Games | Status |
 |---|---|---|
-| A real DS with the game's cartridge | Pokemon Black, Black 2 | planned: stages R1-R6 below |
+| A real DS with the game's cartridge | Pokemon Black, Black 2 | R1 and R2 done (network only, see Results), R3-R6 planned |
 | Pokewalker | HeartGold | planned, after R6: stage P1. No device to test with for now |
 
-Nothing of this is implemented yet. Seen on a New 3DS with Black 2 (DS mode): Mystery Gift, GET VIA INFRARED, searches and
-ends with "There were no gifts to be found..."; the other infrared menus were not tried. This plan is about infrared only: local wireless
-with a real DS is another subject (`WIFI.md` covers the 3DS with melonDS).
+The games cannot use the 3DS's infrared port yet: so far the chip in the cartridge is there, and the other side is a test program on
+the PC, over the network. Without it a search ends with "There were no gifts to be found...", as with no other DS around. Only Mystery Gift,
+GET VIA INFRARED, was tried. This file is about infrared only: local wireless with a real DS is another subject (`WIFI.md` covers the 3DS with melonDS).
 
 ## What is known
 
@@ -45,6 +45,12 @@ so the largest packets really used must be 181 or less.
 | below 0xF0 | the game's data |
 
 - A connection with no valid packet for 100 ms is ended. That is the time budget of the whole path, in both directions.
+- The two sides take turns: each one speaks once for each packet it receives, and the side that sent 0xFA begins. Nothing is ever said
+  twice, so one lost packet ends the connection; the games then call again and connect anew. A side that speaks out of turn breaks
+  the connection too.
+- Inside the game's data comes a second header of 14 bytes: CRC-16 (CCITT, starts at 0xFFFF), type, a byte with the number of the
+  last packet received (high half) and of this one (low half), the sender's id, the other side's id, a kind, a pad. Type 0xEE is a
+  packet without data.
 - The game looks for a packet when its own update runs, so an answer usually waits for an image (17 ms).
 
 ### The 3DS side
@@ -62,16 +68,19 @@ so the largest packets really used must be 181 or less.
 ## Design
 
 - `nds_ir` in `patches.json` (default 0): only the games that have it see any change.
-- `ir.c`: the chip, seen from `nds_io_read` and `nds_io_write` (`io.c`). Takes the SPI bytes, keeps whole received packets in a
-  short queue, and hands whole packets to a transport. No knowledge of the games' protocol.
+- `ir.c`: the chip, called at a write to AUXSPIDATA (`io.c`). Takes the SPI bytes, keeps the newest received packet only, and hands
+  whole packets to a transport. No knowledge of the games' protocol. (With a queue, calls that came while the game was busy
+  stayed ahead of the packets that mattered.)
 - Transport, chosen by argument:
-  - `--ir-lan <a.b.c.d>[:<port>]`: packets over UDP to a test peer on the PC. No hardware.
-  - none: the 3DS's port (`os_ir_*` in `os_3ds.c`; the other platforms have none).
-- The port is open only while the game uses it: from the first send or receive command until some seconds without any.
-- A thread of its own receives. The receiver is off, or its bytes are dropped, while sending: the port can hear itself.
-- `--ir-log`: each packet with its time, type and length. Logs hold save data of both players, so they stay local.
-- `tools/ir_peer.py`: the other side for tests (the table above, then recorded or made-up data), with delay, loss and damage on
-  request.
+  - `--ir-lan <a.b.c.d>[:<port>]`: packets over UDP (port 7065) to a test peer on the PC. No hardware. A datagram is a number
+    (one byte), then the packet. A Wi-Fi loses some and the games do not repeat: the last packet goes out again with the same
+    number at up to four looks that find nothing, and the peer answers the same number with the same answer. For this transport only.
+  - none: for now nobody answers; from R3 on, the 3DS's port (`os_ir_*` in `os_3ds.c`; the other platforms have none).
+- R3: the port is open only while the game uses it: from the first send or receive command until some seconds without any.
+- R3: a thread of its own receives. The receiver is off, or its bytes are dropped, while sending: the port can hear itself.
+- `--ir-log`: each packet with its time, type and length, not its contents.
+- `tools/ir_peer.py`: the other side for tests: connects in either role, answers each packet, has nothing to give. Delay, loss,
+  damage and silence on request; `--self-test` needs no runtime.
 
 ## Stages
 
@@ -85,6 +94,26 @@ so the largest packets really used must be 181 or less.
 | R6 | measurements and limits | packets lost and answer times by distance, angle, light and charger; 20 connections in a row; results in this file | yes |
 | P1 | Pokewalker (HeartGold): `nds_ir` for IPKE | send a Pokemon, bring it back | a Pokewalker: not available for now |
 
+### Results of R1 and R2
+
+On a New 3DS in DS mode, Black 2 and Black, test saves, the peer on a PC with a cable, 1 January 2027:
+
+| Test | Connections | Lost | Longest |
+|---|---|---|---|
+| Black 2 searches, 8.6 minutes | 8 | 8 | 96.6 s |
+| Black 2 is called, 106 s | 4 | 3; the last one ended by the game with 0xF4 as the menu was left | 59.7 s |
+| Black 2, the peer goes silent | 2 | 1, then the silence: the game calls again, and leaves the menu as usual | 15 s |
+| Black searches, 3.2 minutes | 5 | 5 | 59.6 s |
+
+- The identity is answered, the search sends 0xFC, both roles connect, and the games start from their saves as before.
+- **Not met: 5 minutes without a loss.** The games connect again by themselves, mostly within 0.1 to 0.3 s. 13 of the 17 losses
+  were within 0.35 s of a pause of the Wi-Fi seen by a ping running beside the test. Most of them came once a minute, at the same second of
+  the minute in all four tests although the game was started anew each time, so neither the game nor `ir.c` sets that beat; whether the access
+  point or the console's Wi-Fi does is not known. A pause of 0.2 s is longer than the 100 ms the game allows. Whether the
+  link holds without a Wi-Fi in between is for R5 to show.
+- An answer over the network takes 42 ms in the middle and 62 ms at the 95th percentile. That is why `ir_peer.py` waits 300 ms by default
+  before it gives up; with the 100 ms of a real game the peer itself ended 65 connections in a test like the first one.
+
 R1 and R2 need no infrared device and no user; R3 needs the New 3DS only. R4 decides: if the DS is not heard there, R5 and R6 stop and the result is written here.
 
 For R4 to R6: a DS, DS Lite, DSi or a second 3DS with an original Black, White, Black 2 or White 2 cartridge (the
@@ -97,6 +126,6 @@ a save its owner can spare, and battle and friend codes first.
 |---|---|
 | `ir:u` and the C-stick's service exclude each other | R3 finds out; close one while the other is open. A second way to the port is the service `i2c::IR` (from 3dbrew's list of services; pwalkerHax uses it; not tried here) |
 | the end of a packet is signalled too late or in the middle | cut by the length of the silence between bytes, measured in R4 |
-| the game's update is late by several images (loading), and the DS ends the link after 100 ms | found in R2 with the peer's delay; the queue keeps packets, but the game must answer in time itself |
+| the game's update is late by several images (loading), and the DS ends the link after 100 ms | open: seen in R5. R2 cannot tell it from the delay of the Wi-Fi |
 | the signal is weak or disturbed | short distance; published projects advise running on battery, since a charger disturbed the receiver |
 | the Pokewalker's times are stricter than a DS's | not known here: HeartGold's protocol layer above the chip has not been read yet; first step of P1 |

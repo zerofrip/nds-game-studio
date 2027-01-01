@@ -624,14 +624,14 @@ static void lan_thread(void *arg) {
 
 /* ------------------------------------------------------------------ the game's side */
 static const char *join_text;
-static int address(const char *v, u32 *addr, u32 *port);
+int lan_address(const char *v, u32 *addr, u32 *port);
 /* The session starts with the game's wireless, not with the program: on the 3DS the order in which the threads start
  * chooses their core and priority (os_3ds.c), and the ones of the sound and the input come first. */
 static void session_start(void) {
     static int started;
     if (started) return;
     started = 1;
-    if (join_text && !address(join_text, &join_addr, &join_port)) { nds_log("wlan: no address for %s", join_text); return; }
+    if (join_text && !lan_address(join_text, &join_addr, &join_port)) { nds_log("wlan: no address for %s", join_text); return; }
     if (!os_thread_start(lan_thread, 0, 0x4000)) nds_log("wlan: no thread");
 }
 void lan_power(int on) {
@@ -680,7 +680,7 @@ int lan_cycle(const u8 *f, u32 len, u16 children, u32 next) {
 LanCycle *lan_cycle_end(void) { if (!L || cycle_state != CY_DONE) return 0; BARRIER(); return &L->cycle; }
 void lan_cycle_done(void) { BARRIER(); cycle_state = CY_IDLE; }
 
-static int address(const char *v, u32 *addr, u32 *port) {
+int lan_address(const char *v, u32 *addr, u32 *port) { /* ir.c too */
     char host[96];
     u32 n = 0;
     while (v[n] && v[n] != ':' && n < sizeof host - 1) { host[n] = v[n]; n++; }
