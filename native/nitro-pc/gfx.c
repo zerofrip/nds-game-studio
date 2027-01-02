@@ -1148,7 +1148,7 @@ static void *volatile pool_arg;
 static void pool_thread(void *param) {
     int index = (int)(uptr)param;
     for (;;) {
-        os_event_wait(pool_go[index]);
+        os_event_wait_frame(pool_go[index]);
         pool_fn(pool_arg, index + 1, pool_size + 1);
         os_event_set(pool_done[index]);
     }
@@ -1175,7 +1175,7 @@ static void share_help(void) {
 
 static void pool_join(void) {
     if (!pool_async) return;
-    for (int i = 0; i < pool_size; i++) os_event_wait(pool_done[i]);
+    for (int i = 0; i < pool_size; i++) os_event_wait_frame(pool_done[i]);
     pool_async = 0;
 }
 
@@ -1186,7 +1186,7 @@ void gfx_parallel(BandFn fn, void *arg) {
     pool_arg = arg;
     for (int i = 0; i < pool_size; i++) os_event_set(pool_go[i]);
     fn(arg, 0, pool_size + 1);
-    for (int i = 0; i < pool_size; i++) os_event_wait(pool_done[i]);
+    for (int i = 0; i < pool_size; i++) os_event_wait_frame(pool_done[i]);
 }
 
 /* ------------------------------------------------------------------ assemblage */

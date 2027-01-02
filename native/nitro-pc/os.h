@@ -76,6 +76,12 @@ void os_yield(void);
 OsEvent os_event_create(void);
 void os_event_set(OsEvent e);
 void os_event_wait(OsEvent e); /* sans delai */
+/* the same, for the waits inside a frame: the exit of the 3DS does not stop a thread there (os_3ds.c park_check) */
+#ifdef __3DS__
+void os_event_wait_frame(OsEvent e);
+#else
+#define os_event_wait_frame os_event_wait
+#endif
 
 /* Bornes de la pile du fil appelant telles que le systeme les connait. Les fils du jeu tournent sur leurs propres piles : le runtime
  * les donne au systeme a chaque changement, sinon le deroulement d'une exception (C++ d'un mod, erreur d'un script Luau) les refuse.

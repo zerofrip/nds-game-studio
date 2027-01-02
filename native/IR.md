@@ -175,8 +175,9 @@ On a New 3DS in DS mode, 2 January 2027, Black with a copy of a test save, a DSi
 - Packets of 118 and 50 bytes from a DS came in whole: all 1327 packets heard in both tests have a length the protocol expects.
 - The links of the Feeling Check still end now and then, and the games connect again by themselves.
 - After the Feeling Check the exit keys once left a black screen and the console had to be restarted. The log was complete up to "exit 0", the
-  port had closed seconds before, and soc:U was never opened. The cause is not known: the same way out without a DS ended as usual. The log now has a
-  line for each step of the exit.
+  port had closed seconds before, and soc:U was never opened. The cause is not proven: the same way out without a DS ended as usual. The log now has a
+  line for each step of the exit, and these lines showed a fault that may be it: the exit often stopped the render thread while it
+  held the GPU, and then left the graphics open. That is corrected (`os_event_wait_frame`).
 
 R1 and R2 need no infrared device and no user; R3 needs the New 3DS only.
 

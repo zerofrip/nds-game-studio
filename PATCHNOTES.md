@@ -527,6 +527,8 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   link right after the first data; late answers are the likely reason). Friend codes, battles and trades with a real DS cannot work: they go on
   over the DS's own wireless (`native/IR.md`).
 - 3DS, all games: the log says how far the exit came after `exit 0`.
+- 3DS, all games: the exit keys close the graphics every time. Before, the exit often stopped the drawing in the middle of a frame and left the
+  graphics open (9 of 12 exits from Black 2's title); this may be why the screen once stayed black after an exit.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

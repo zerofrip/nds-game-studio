@@ -217,7 +217,10 @@ static volatile u32 game_calls;
  * process, while the runtime's threads still run: the game thread (only lowered in priority) and the render thread
  * then wrote into freed memory (data aborts after the exit keys, seen on Super Mario 64 DS: the 3D polygon list, a
  * 128 KB copy into the linear heap). Once os_exit has begun, every thread but the exiting one stops at its next wait
- * in this file and sleeps; os_exit waits for them (a thread blocked in a wait writes nothing). */
+ * in this file and sleeps; os_exit waits for them (a thread blocked in a wait writes nothing).
+ * Not in the waits inside a frame (os_event_wait_frame): the render thread holds the GPU there, and stopped there it
+ * never gave it back, so that the exit left the graphics open (9 of 12 exits of Pokemon Black 2 from its title). It
+ * ends its frame and stops before the next one; the drawing threads that help it must go on for that. */
 static volatile int park_all;
 static volatile u32 parked, game_parked;
 static Thread exit_thread;
@@ -659,6 +662,7 @@ void os_event_wait(OsEvent e) {
     LightEvent_Wait((LightEvent *)e);
     GAME_AT("game code");
 }
+void os_event_wait_frame(OsEvent e) { LightEvent_Wait((LightEvent *)e); }
 
 void os_stack_bounds(uptr *lo, uptr *hi) { *lo = *hi = 0; }
 void os_set_stack_bounds(uptr lo, uptr hi) {}
