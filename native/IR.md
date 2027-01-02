@@ -4,14 +4,20 @@ Goal: the infrared features of the Pokemon cartridges over the 3DS's own infrare
 
 | Target | Games | Status |
 |---|---|---|
-| A real DS with the game's cartridge | Pokemon Black, Black 2 | R1 to R4 done, R5 and R6 planned (see Results) |
+| A real DS with the game's cartridge | Pokemon Black, Black 2 | Black's Feeling Check works with a DSi (R5, see Results); friend codes, battles and trades cannot, see below |
 | Pokewalker | HeartGold | planned, after R6: stage P1. No device to test with for now |
 
-Black and Black 2 send and receive through the 3DS's infrared port. A real DS and the 3DS hear each other and agree on a connection
-(R4), with a test program on the 3DS; the games themselves have not been tried with a DS yet. They were tried with a test
-program on the PC, over the network, as the other side.
-Without another side a search ends with "There were no gifts to be found...", as with no other DS around. Only Mystery Gift,
-GET VIA INFRARED, was tried. This file is about infrared only: local wireless with a real DS is another subject (`WIFI.md` covers the 3DS with melonDS).
+Black and Black 2 send and receive through the 3DS's infrared port. Black's Feeling Check was played to the end with a real DSi.
+
+What the C-Gear's infrared menu and the other menus do with it (read in Black 2, seen for Black's friend codes):
+
+| Feature | Infrared for | With a real DS |
+|---|---|---|
+| Feeling Check | everything | works (Black) |
+| Mystery Gift by infrared, live battle registration | everything | not tried |
+| Friend code, battle, trade | only finding each other; the rest goes over the DS's local wireless | **not possible**: both sides wait for ever (seen for friend codes): the runtime's local wireless speaks to melonDS only |
+
+Without another side a search ends as with no other DS around. This file is about infrared only: local wireless with a real DS is another subject (`WIFI.md` covers the 3DS with melonDS).
 
 ## What is known
 
@@ -54,6 +60,7 @@ so the largest packets really used must be 181 or less.
   last packet received (high half) and of this one (low half), the sender's id, the other side's id, a kind, a pad. Type 0xEE is a
   packet without data.
 - The game looks for a packet when its own update runs, so an answer usually waits for an image (17 ms).
+- The 50 us between two bytes are a loop on the system clock. Here one turn of it took 118 us: 28 ms for a packet of 118 bytes in and one out.
 
 ### The 3DS side
 
@@ -86,6 +93,10 @@ so the largest packets really used must be 181 or less.
 - `os_ir.c`: `ir:u` powers the port and sets the speed, then a thread drives the chip itself. It looks for bytes every 2 ms; a silence of
   1.5 ms ends a packet. The port is open from the first send or receive command until 5 seconds without any.
 - The receiver is off while sending: the port can hear itself.
+- Answering in time: the game's two functions for one byte are replaced by ones without the wait (`gates` in `patches.json`:
+  `nds_gate_ret_ir_put`, `nds_gate_ret_ir_get`, and its wait after a command is skipped). While a packet waits and the game
+  has not looked yet, the next VBlank comes early (`ir_hurry`, `io.c`), at the soonest a quarter of an image after the last one; the time
+  goes back into the images after it, so the game's pace stays. Only with the real port.
 - `tools/ir_probe`: a 3DS program for R3 and R4, without a game.
 - `--ir-log`: each packet with its time, type and length, not its contents.
 - `tools/ir_peer.py`: the other side for tests: connects in either role, answers each packet, has nothing to give. Delay, loss,
@@ -99,7 +110,7 @@ so the largest packets really used must be 181 or less.
 | R2 | `--ir-lan` and `ir_peer.py` | the game connects with the peer as the one that searches and as the one that answers, keeps the link for 5 minutes, sends 0xF4 at the end, and reports a lost peer cleanly | no |
 | R3 | `os_ir_*` | the port opens and closes 50 times; ZL, ZR and the C-stick still work afterwards (the same system module reads them); the game's speed is unchanged | once: a New 3DS, ZL, ZR and the C-stick pressed by hand |
 | R4 | first contact: a small test program that only listens, then answers 0xFC with 0xFA | 0x56 is received from a searching DS, then 0xF8 | yes: a DS and a cartridge |
-| R5 | the game itself against the DS, on copies of the save | each side once as the one that searches; then, one by one: friend code exchange, trade, battle, and Black 2's Mystery Gift by infrared | yes |
+| R5 | the game itself against the DS, on copies of the save | the Feeling Check (done with Black, the 3DS searching); open: the DS searching, Black 2, Mystery Gift by infrared | yes |
 | R6 | measurements and limits | packets lost and answer times by distance, angle, light and charger; 20 connections in a row; results in this file | yes |
 | P1 | Pokewalker (HeartGold): `nds_ir` for IPKE | send a Pokemon, bring it back | a Pokewalker: not available for now |
 
@@ -147,11 +158,31 @@ On a New 3DS, 2 January 2027, `tools/ir_probe` listening and answering, a real D
 - From the call heard to the 0xF8 heard: 29 to 52 ms, 34 ms in the middle, 38 ms at the 95th percentile.
 - Not known: the DS model, the distance and the angle. Packets with the game's data were not tried. Those are for R5 and R6.
 
+### Results of R5 so far
+
+On a New 3DS in DS mode, 2 January 2027, Black with a copy of a test save, a DSi with a Japanese Black cartridge:
+
+| | Friend code, before the change | Feeling Check, after it |
+|---|---|---|
+| Connections | 152; 148 ended right after the first data | 17; the longest 20.3 s, 626 packets |
+| Packet heard to answer given, middle / 95th percentile | 40 / 47 ms (118 bytes each way) | 17 / 24 ms (50 bytes each way) |
+| The end | both sides wait for the local wireless | the check ends with its result |
+
+- The two columns are two features with packets of different lengths, so not all of the difference is the change's. For 118 bytes it was not measured
+  again.
+- From the 3DS's 0xF8 to its first data, before the change: 94, 96 and 103 ms in the three connections that went through, 94 to 131 ms (108 in
+  the middle) in those that ended. The limit is 100 ms, so late answers are the likely reason; the two ranges overlap.
+- Packets of 118 and 50 bytes from a DS came in whole: all 1327 packets heard in both tests have a length the protocol expects.
+- The links of the Feeling Check still end now and then, and the games connect again by themselves.
+- After the Feeling Check the exit keys once left a black screen and the console had to be restarted. The log was complete up to "exit 0", the
+  port had closed seconds before, and soc:U was never opened. The cause is not known: the same way out without a DS ended as usual. The log now has a
+  line for each step of the exit.
+
 R1 and R2 need no infrared device and no user; R3 needs the New 3DS only.
 
 For R4 to R6: a DS, DS Lite, DSi or a second 3DS with an original Black, White, Black 2 or White 2 cartridge (the
-infrared chip is in the cartridge, so a flash card does not do). A trade changes the save on the real cartridge: only with
-a save its owner can spare, and battle and friend codes first.
+infrared chip is in the cartridge, so a flash card does not do). The games ask to save before each of the
+C-Gear's infrared features, on the DS too.
 
 ## Risks
 
@@ -159,7 +190,7 @@ a save its owner can spare, and battle and friend codes first.
 |---|---|
 | `ir:u` and the C-stick's service exclude each other | ir:rst went on writing its samples beside the open port and after it (R3); ZL, ZR and the C-stick were reported with the port open |
 | the system call 0xB0 is Luma3DS's own | without it the port stays closed and the log says so; the game goes on as with no other DS around |
-| the end of a packet is signalled too late or in the middle | cut by the length of the silence between bytes; none of the 438 packets of R4 (0xFC and 0xF8) was damaged, longer ones from a DS are for R5 |
-| the game's update is late by several images (loading), and the DS ends the link after 100 ms | open: seen in R5. R2 cannot tell it from the delay of the Wi-Fi |
+| the end of a packet is signalled too late or in the middle | cut by the length of the silence between bytes; none of the 438 packets of R4 was damaged, and the 1155 longer ones of R5 (50 and 118 bytes) came in whole |
+| the game's update is late by several images (loading), and the DS ends the link after 100 ms | partly open. In R5 the answers themselves were slow (see Results) and are faster now; late images are not looked into. The games connect again by themselves |
 | the signal is weak or disturbed | short distance; published projects advise running on battery, since a charger disturbed the receiver |
 | the Pokewalker's times are stricter than a DS's | not known here: HeartGold's protocol layer above the chip has not been read yet; first step of P1 |

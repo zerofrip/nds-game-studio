@@ -132,6 +132,7 @@ u32 os_net_losses(void);
  * the first call and closes after 5 s without one. */
 int os_ir_send(const void *data, u32 size); /* 1: taken, in place of one that is still waiting. 0: no port */
 int os_ir_recv(void *buf, u32 max);         /* bytes of the newest packet, once; -1: none, or no port */
+int os_ir_waiting(void);                    /* 1: a packet is there, not taken yet */
 void os_ir_close(void);                     /* now and for good: the program ends */
 
 /* ------------------------------------------------------------------ exceptions du processeur (registres a effets, --with-c) */

@@ -79,6 +79,7 @@ int io_irq_ready(void) {
 
 extern const u32 nds_old_sdk, nds_card_bus, nds_dma_edge, nds_gxfifo_irq, nds_ir;
 u8 ir_spi(u8 byte, int more); /* ir.c */
+int ir_hurry(void);
 static u32 gx_fifo_cond; /* GXSTAT bits 30-31 ecrits par le jeu (nds_gxfifo_irq) */
 
 /* ------------------------------------------------------------------ DMA */
@@ -174,7 +175,7 @@ extern const u32 nds_wm_pxi;
 void wm_step(void); /* wmsp.c */
 void io_poll(void) {
     enum { PERIOD = 560190 }; /* 355 x 263 x 6 cycles : une image */
-    static u64 next_vblank = PERIOD * VISIBLE / LINES;
+    static u64 next_vblank = PERIOD * VISIBLE / LINES, last_vblank, owed;
     u64 now = cycles64();
     OPEN();
     /* nds_gxfifo_irq : la FIFO 3D d'ici est toujours vide, l'interruption "moins de la moitie" ou "vide" (GXSTAT bits 30-31,
@@ -191,7 +192,15 @@ void io_poll(void) {
     void snd_frame(void); /* snd.c */
     if (nds_snd_alarm_poll) snd_frame();
     u32 stat = REG16(IO + 4);
+    /* nds_ir: a real DS ends the infrared link when an answer takes 100 ms, and the game looks for a packet once a frame. While
+     * one waits, the next VBlank comes early; the time goes back into the frames after that, so the game's pace stays */
+    if (nds_ir && next_vblank > now && ir_hurry()) {
+        u64 early = last_vblank + PERIOD / 4;
+        if (early < now) early = now;
+        if (early < next_vblank) owed += next_vblank - early, next_vblank = early;
+    }
     if (now >= next_vblank) {
+        last_vblank = now;
         gfx_render();
         if (nds_fixed_clock) snd_fixed_frame();
         dma_vblank();
@@ -208,7 +217,11 @@ void io_poll(void) {
         if (stat & 8) io_raise(1);
         arm7_tick();
         next_vblank += PERIOD;
-        if (next_vblank <= now) next_vblank = now + PERIOD; /* en retard : pas de rattrapage */
+        if (next_vblank <= now) next_vblank = now + PERIOD, owed = 0; /* en retard : pas de rattrapage */
+        if (owed && !ir_hurry()) {
+            u64 back = owed < PERIOD / 2 ? owed : PERIOD / 2;
+            next_vblank += back, owed -= back;
+        }
         extern const u32 nds_vblank_line;
         if (nds_vblank_line) { /* not past the next VBlank (a frame late): that one runs at the next poll */
             u64 t = cycles64();
@@ -217,6 +230,7 @@ void io_poll(void) {
     }
     /* ligne courante, d'apres le prochain VBlank */
     u64 to_vblank = next_vblank - now;
+    if (to_vblank > PERIOD) to_vblank = PERIOD; /* nds_ir, a longer frame: it stays on the first line of the VBlank meanwhile */
     /* nds_poll_fast (Pokemon Black 2, HeartGold): the game reads a register (IME, IE, IF) tens of thousands of times a
      * second and each read polls here; a poll took 4.6 us on the 3DS and makes up to three 64-bit divisions below
      * (no divide instruction, a library call each: two took 2.15 us in a benchmark on the console). to_vblank is at

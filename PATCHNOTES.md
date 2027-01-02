@@ -523,8 +523,10 @@ Chaque ajout ou changement s'écrit ici, dans la section « Pas encore publié �
   and the exit keys no longer freeze it before the log and the save are written. Known limit: after that the console has
   to be restarted (`native/WIFI.md`).
 - Pokemon Black and Black 2: the infrared chip of the cartridge answers, and on the 3DS its packets go through the console's own infrared port.
-  Tried so far with a test program on the network (`--ir-lan`, `native/tools/ir_peer.py`). A real DS and the 3DS agree on a connection
-  with a test program (`native/tools/ir_probe`); the games themselves have not been tried with a DS yet (`native/IR.md`).
+  Black's Feeling Check works with a real DSi, after the game's answers were made faster (before that, a friend code exchange lost nearly every
+  link right after the first data; late answers are the likely reason). Friend codes, battles and trades with a real DS cannot work: they go on
+  over the DS's own wireless (`native/IR.md`).
+- 3DS, all games: the log says how far the exit came after `exit 0`.
 - 3DS, all games: the exit keys (START + SELECT + L + R) no longer sometimes end on a Luma3DS exception screen.
   libctru's exit() frees the heaps and goes back to the Homebrew Launcher in the same process while the runtime's
   threads still ran: the game thread and the render thread wrote into the freed memory (seen twice on Super Mario 64

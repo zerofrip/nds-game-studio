@@ -5595,6 +5595,9 @@
    "0x01ff801c": "nds_stub_return"
   },
   "gates": {
+   "ov015:0x0217a674": "nds_gate_ret_ir_put",
+   "ov015:0x0217a718": "nds_gate_ret_ir_get",
+   "ov015:0x0217a5b4": "nds_gate_skip",
    "0x02084ab0": "nds_gate_skip",
    "0x02187fa0": "nds_gate_skip",
    "0x02188040": "nds_gate_skip",
@@ -5839,6 +5842,9 @@
    "OSi_ThreadInfo": "0x0214c22c"
   },
   "gates": {
+   "ov031:0x02176408": "nds_gate_ret_ir_put",
+   "ov031:0x02176470": "nds_gate_ret_ir_get",
+   "ov031:0x02176384": "nds_gate_skip",
    "0x02079f5c": "nds_gate_skip",
    "0x0217f71c": "nds_gate_skip",
    "0x0217f954": "nds_gate_skip",

@@ -19,6 +19,7 @@
 #define PACKET 184        /* the games send 183 bytes at most */
 #define IR_PORT 7065
 #define IDLE 1000         /* ms without a look at the receiver: what came before that is old */
+#define HURRY 4           /* frames without a look at the receiver: the game is not listening, no need to hurry it */
 
 u32 lan_ms(void);
 int lan_address(const char *v, u32 *addr, u32 *port);
@@ -28,6 +29,7 @@ static u8 out[PACKET + 1], in[PACKET], came[PACKET + 1]; /* out, came: the numbe
 static u32 in_len, looked, empty, out_len, again;
 static int seen = -1;     /* the number of the last packet received */
 static int ready, logging;
+static u32 look_frame;
 static u32 peer_addr, peer_port, sock = OS_NO_SOCKET, losses, retry;
 
 static void log_packet(const char *way, const u8 *p, u32 n) {
@@ -58,6 +60,11 @@ static int link_up(void) {
     return sock != OS_NO_SOCKET;
 }
 
+/* 1: a packet is there and the game has not looked yet (io.c). The real port only: a PC is not that strict */
+int ir_hurry(void) {
+    return ready && !peer_addr && os_ir_waiting() && nds_frame - look_frame < HURRY;
+}
+
 static void packet_send(u32 n) {
     log_packet("out", out + 1, n);
     if (!peer_addr) { os_ir_send(out + 1, n); return; }
@@ -74,6 +81,7 @@ static void packet_look(void) {
     u32 now = lan_ms(), addr, port, skipped = 0;
     int old = now - looked > IDLE, n;
     looked = now;
+    look_frame = nds_frame;
     in_len = 0;
     if (!peer_addr) {
         n = os_ir_recv(in, sizeof in);
@@ -119,4 +127,16 @@ u8 ir_spi(u8 byte, int more) {
         pos = 0;
     }
     return answer;
+}
+
+/* "gates" of patches.json: the game's two functions for one byte, out and in. Each waits 50 us first, measured with the system clock,
+ * which takes 118 us here: 28 ms for a packet in and one out, out of the 100 ms that the other side waits. This chip needs no wait.
+ * transfer: +4 the next byte to send, +8 where the next byte received goes. */
+static u8 spi_now(u8 byte) { return ir_spi(byte, (REG16(0x040001A0) & 0x40) != 0); }
+u64 nds_gate_ret_ir_put(u32 transfer, u32 b, u32 c, u32 d) {
+    return spi_now(REG8(REG32(transfer + 4)++));
+}
+u64 nds_gate_ret_ir_get(u32 transfer, u32 b, u32 c, u32 d) {
+    REG8(REG32(transfer + 8)++) = spi_now(0);
+    return 0;
 }

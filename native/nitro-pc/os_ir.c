@@ -30,7 +30,8 @@ static u8 *shared;        /* ir:u wants memory to share, and never gets to use i
 static LightLock lock = 1; /* the two packets. 1: free (LightLock_Init) */
 static LightLock gate = 1; /* the thread's start and end */
 static u8 in[PACKET], out[PACKET], part[PACKET];
-static unsigned in_len, out_len, part_len;
+static volatile unsigned in_len;
+static unsigned out_len, part_len;
 static u64 part_at;       /* tick of the last byte of the packet coming in */
 static volatile int stop, running;
 static volatile u64 used; /* ms */
@@ -209,6 +210,8 @@ int os_ir_recv(void *buf, unsigned max) {
     return n ? (int)n : -1;
 }
 
+int os_ir_waiting(void) { return in_len != 0; }
+
 void os_ir_close(void) {
     stop = 1; /* for good: the program ends */
     LightLock_Lock(&gate);
@@ -224,5 +227,6 @@ void os_ir_close(void) {
 #else
 int os_ir_send(const void *data, unsigned size) { (void)data, (void)size; return 0; }
 int os_ir_recv(void *buf, unsigned max) { (void)buf, (void)max; return -1; }
+int os_ir_waiting(void) { return 0; }
 void os_ir_close(void) {}
 #endif

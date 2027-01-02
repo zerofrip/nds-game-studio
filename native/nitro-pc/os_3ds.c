@@ -476,6 +476,13 @@ int os_restart(u32 param) {
     return 1;
 }
 
+/* After the log's last line: where an exit that leaves the screen black stopped. The file is opened for each line, so that the
+ * line is on the SD card whatever comes next. */
+static void exit_step(const char *done) {
+    FILE *f = fopen(LOG_PATH, "a");
+    if (f) { fprintf(f, "exit: %s\n", done); fclose(f); }
+}
+
 void os_exit(u32 code) {
     /* one caller only: a second one (another thread failing meanwhile) waits for the process to end */
     if (__atomic_exchange_n(&exiting, 1, __ATOMIC_SEQ_CST)) {
@@ -505,21 +512,28 @@ void os_exit(u32 code) {
     log_file = 0;
     LightLock_Unlock(&log_lock);
     if (f) { fprintf(f, restarting ? "restart, parameter %x\n" : "exit %u\n", (unsigned)(restarting ? restart_value : code)); fclose(f); }
+    char state[48];
+    snprintf(state, sizeof state, "Wi-Fi state %u, soc:U %d", OS_SharedConfig->network_state, soc_state);
+    exit_step(state);
     /* Back to the Homebrew Launcher through libctru's exit(), which also closes APT and the other services: ending the
      * process with svcExitProcess alone left the launcher's netloader unable to accept a connection afterwards (checked
      * on a New 3DS). The DSP and the GPU are released first. The game, render and sound threads are still running
      * while exit() closes the services; sound only touches the runtime's memory and the DSP buffers, released by
      * ndspExit before; the render thread's GPU work is ended by pica_exit. */
     if (audio_open) ndspExit();
+    exit_step("sound closed");
     os_ir_close();
     if (soc_state > 0) { /* in a thread of its own, for 2 s at most: without the Wi-Fi it may never return */
         Thread t = threadCreate(soc_close, 0, 0x2000, 0x30, -2, false);
         if (t) threadJoin(t, 2000000000ull);
         else socExit();
     }
+    exit_step("infrared and network closed");
     int pica_exit(void);
-    if (pica_exit()) gfxExit(); /* gx3d_pica.c: the render thread uses the GPU; still busy, GSP is left to the end of the process */
+    int drawn = pica_exit();
+    if (drawn) gfxExit(); /* gx3d_pica.c: the render thread uses the GPU; still busy, GSP is left to the end of the process */
     if (restarting) restart_prepare();
+    exit_step(!drawn ? "the GPU is still busy, graphics left open" : restarting ? "graphics closed, restart" : "graphics closed, back to the launcher");
     exit((int)code);
 }
 
