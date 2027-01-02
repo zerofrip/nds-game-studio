@@ -4,11 +4,12 @@ Goal: the infrared features of the Pokemon cartridges over the 3DS's own infrare
 
 | Target | Games | Status |
 |---|---|---|
-| A real DS with the game's cartridge | Pokemon Black, Black 2 | R1 and R2 done, R3 done but for the buttons pressed by hand, R4 ready to try, R5 and R6 planned (see Results) |
+| A real DS with the game's cartridge | Pokemon Black, Black 2 | R1 to R4 done, R5 and R6 planned (see Results) |
 | Pokewalker | HeartGold | planned, after R6: stage P1. No device to test with for now |
 
-Black and Black 2 send and receive through the 3DS's infrared port, but no DS has been in front of it yet: whether the two
-understand each other is not known. What was tried is a test program on the PC, over the network, as the other side.
+Black and Black 2 send and receive through the 3DS's infrared port. A real DS and the 3DS hear each other and agree on a connection
+(R4), with a test program on the 3DS; the games themselves have not been tried with a DS yet. They were tried with a test
+program on the PC, over the network, as the other side.
 Without another side a search ends with "There were no gifts to be found...", as with no other DS around. Only Mystery Gift,
 GET VIA INFRARED, was tried. This file is about infrared only: local wireless with a real DS is another subject (`WIFI.md` covers the 3DS with melonDS).
 
@@ -67,7 +68,7 @@ so the largest packets really used must be 181 or less.
 - The 3DS's port can talk to this family of devices: published homebrew (pwalkerHax, PocketPKMN) exchanges data with a real
   Pokewalker, PocketPKMN on a New 3DS XL by its own account. They are GPL: nothing is copied from them.
 - No report was found of a 3DS program talking to a DS cartridge's chip. The Pokewalker talks to that same chip and to the 3DS,
-  so the signal should match; R4 tests it before the rest is built on it.
+  so the signal should match; R4 showed that it does.
 - The largest packet, 181 bytes, takes 16 ms on the air (10 bits a byte), well inside the 100 ms.
 - melonDS answers only the identity; its infrared is not emulated, so it cannot be the other side of a test.
 
@@ -127,7 +128,7 @@ On a New 3DS in DS mode, Black 2 and Black, test saves, the peer on a PC with a 
 On a New 3DS, 2 January 2027, with `tools/ir_probe`:
 
 - Opened and closed 50 times without an error. ir:rst went on writing its samples (ZL, ZR, C-stick) beside the open port and after each closing.
-  The buttons themselves are still to be pressed by hand.
+  ZL, ZR and the C-stick, moved by hand while the port was open and listening, were all reported.
 - Straight through the chip, 20 times each: 82 bytes left in 10 to 12 ms (7 ms on the air; the test reads what comes back meanwhile), and the
   port heard all of its own bytes right at 1, 4, 64, 65 and 82 bytes. At 128 and 181 bytes some were missed: the test was late reading
   while it also sent. The games never do both at once.
@@ -136,7 +137,17 @@ On a New 3DS, 2 January 2027, with `tools/ir_probe`:
   port closed by itself when the search was over.
 - Black 2 and Black, the exit keys pressed during the search, with the port open: both end as usual.
 
-R1 and R2 need no infrared device and no user; R3 needs the New 3DS only. R4 decides: if the DS is not heard there, R5 and R6 stop and the result is written here.
+### Results of R4
+
+On a New 3DS, 2 January 2027, `tools/ir_probe` listening and answering, a real DS searching by infrared:
+
+- The DS was heard for 66 seconds without a pause: 220 calls (0xFC), about three a second. None of the 438 packets heard was damaged.
+- The DS agreed with 0xF8 after 218 of the 220 calls. One of the other two was the very last call before the program ended. The test
+  program answers a call with 0xFA and goes no further than the 0xF8.
+- From the call heard to the 0xF8 heard: 29 to 52 ms, 34 ms in the middle, 38 ms at the 95th percentile.
+- Not known: the DS model, the distance and the angle. Packets with the game's data were not tried. Those are for R5 and R6.
+
+R1 and R2 need no infrared device and no user; R3 needs the New 3DS only.
 
 For R4 to R6: a DS, DS Lite, DSi or a second 3DS with an original Black, White, Black 2 or White 2 cartridge (the
 infrared chip is in the cartridge, so a flash card does not do). A trade changes the save on the real cartridge: only with
@@ -146,9 +157,9 @@ a save its owner can spare, and battle and friend codes first.
 
 | Risk | Answer |
 |---|---|
-| `ir:u` and the C-stick's service exclude each other | ir:rst went on writing its samples beside the open port and after it (R3); ZL, ZR and the C-stick are still to be pressed by hand |
+| `ir:u` and the C-stick's service exclude each other | ir:rst went on writing its samples beside the open port and after it (R3); ZL, ZR and the C-stick were reported with the port open |
 | the system call 0xB0 is Luma3DS's own | without it the port stays closed and the log says so; the game goes on as with no other DS around |
-| the end of a packet is signalled too late or in the middle | cut by the length of the silence between bytes, measured in R4 |
+| the end of a packet is signalled too late or in the middle | cut by the length of the silence between bytes; none of the 438 packets of R4 (0xFC and 0xF8) was damaged, longer ones from a DS are for R5 |
 | the game's update is late by several images (loading), and the DS ends the link after 100 ms | open: seen in R5. R2 cannot tell it from the delay of the Wi-Fi |
 | the signal is weak or disturbed | short distance; published projects advise running on battery, since a charger disturbed the receiver |
 | the Pokewalker's times are stricter than a DS's | not known here: HeartGold's protocol layer above the chip has not been read yet; first step of P1 |
